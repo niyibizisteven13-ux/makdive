@@ -1048,8 +1048,23 @@ export function createExamService(deps: ExamDeps) {
       }
       if (!pdf && !sub.fromChat) {
         try {
-          const doc = sub.documentId ? await deps.documents.get(userId, sub.documentId) : null;
-          if (!doc) throw new Error('The recognised script is no longer available.');
+          let doc = sub.documentId ? await deps.documents.get(userId, sub.documentId) : null;
+          // A paper saved from an AI chat has not been read by Makdive yet. Read it now so the pen marks can be placed on the answers;
+          // when that is not possible, the marks still go on a summary page after the untouched scan, and the lecturer is told.
+          if (!doc && deps.visionAvailable()) {
+            try {
+              await deps.beforeAi?.(userId);
+              const { record, cached } = await recognizeSubmission(userId, sub);
+              if (!cached) await charge(userId, examId, null, { model: record.result.model ?? 'reading', input: record.result.usage.input, output: record.result.usage.output, what: 'read' });
+              await mutate(userId, examId, (e) => { const x = e.submissions.find((y) => y.id === sub.id); if (x) x.documentId = record.id; });
+              doc = record;
+            } catch { doc = null; }
+          }
+          if (!doc) {
+            const pagesOf = Array.from({ length: Math.max(1, sub.pages) }, (_, i) => ({ page: i + 1, source: 'recognition' as const, width: 1000, height: 1400, deskewDegrees: 0, transforms: [], quality: { score: 1, issues: [] } as any, elements: [], readingOrder: [], languages: [], notes: [], needsReview: false }));
+            doc = { result: { pipelineVersion: 'none', file: { name: sub.fileName, sha256: sub.sha256, format: sub.mime === 'application/pdf' ? 'pdf' : 'image', totalPages: sub.pages }, pages: pagesOf, needsReview: false, model: null, usage: { input: 0, output: 0 }, limitations: ['not read by Makdive'] } } as any;
+            set.problems.push(`${s.candidateId}: Makdive has not read this handwriting, so the marks are on the summary page after the scan and not beside the answers.`);
+          }
           const original = (await deps.fileStore.read(sub.fileId, userId)).data;
           const draw = () => annotateScript({ original, fileName: sub.fileName, doc: doc.result, result: res, summary: s, scheme, meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
           // Reopen, render and match the PDF to the stored marks before anyone can download it; one redraw on failure.

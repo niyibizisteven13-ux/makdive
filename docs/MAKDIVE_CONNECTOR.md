@@ -97,3 +97,11 @@ After deploying a change to the tools, open the connector in ChatGPT's settings 
 ## Creating exams from a chat
 
 With no examination in Makdive, the AI can create one itself: `makdive_create_exam` (title, course, pass mark; AI marking is switched on for the new, empty exam), `makdive_set_marking_scheme` (a draft written from the lecturer's marks and criteria; refused once the exam has marks), and `makdive_confirm_marking_scheme` (only after the lecturer clearly says the scheme is right). Marks the AI saves are proposals. There is deliberately no tool that releases or approves marks: the lecturer does that in Makdive, and approving is what saves the student's record.
+
+## How attached papers reach Makdive (ChatGPT)
+
+`makdive_add_script_files` declares `files` as a file parameter (`_meta["openai/fileParams"]`), so ChatGPT replaces each attachment with a short-lived `download_url` (plus `file_id`, `file_name`, `mime_type`). Makdive downloads it itself, then stores it exactly like a browser upload: real bytes, type checked from the content (PDF, JPEG, PNG, WebP, HEIC, ZIP), 50 MB cap, duplicates recognised by hash, registration number attached, original kept in the exam and later in the student's record.
+
+Download rules: HTTPS only, a host name (never an IP or port), and the host must resolve to the public internet (never a private, loopback or link-local address, checked again on every redirect). OpenAI's own hosts are trusted at once; other public HTTPS hosts are accepted too because OpenAI's file hosts change. Set `MCP_FILE_HOSTS_STRICT=on` to accept only OpenAI's hosts plus `MCP_FILE_HOSTS` (comma separated). Temporary failures are retried twice. An expired link (401/403/404/410) says so, and a sandbox path such as `sandbox:/mnt/data/x.jpg` is explained and points to the upload link, which stays available as a fallback (`makdive_create_upload_link`).
+
+A paper is reported saved only after the exam record holds it and its stored file can be read back. A marked paper is built from the stored scan; if Makdive has not read the handwriting (or no AI key is set), the marks go on a summary page after the untouched scan.

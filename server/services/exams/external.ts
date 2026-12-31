@@ -44,6 +44,8 @@ export interface ExternalDeps {
   setScheme?: (userId: string, examId: string, scheme: unknown) => Promise<{ version: number; status: string; errors: string[]; warnings: string[] }>;
   /** Confirms the latest draft scheme, on the lecturer's clear instruction in the chat. */
   confirmScheme?: (userId: string, examId: string) => Promise<{ version: number; status: string }>;
+  /** True when a stored file can be read back (used to prove a paper was really saved). */
+  fileExists?: (userId: string, fileId: string) => Promise<boolean>;
   addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string }>, mapping: Array<{ fileName: string; candidateId: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
 }
 
@@ -322,6 +324,17 @@ export function createExternalMarking(deps: ExternalDeps) {
     const reg = input.registrationNumber?.trim().toUpperCase().slice(0, 60);
     const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], reg ? [{ fileName: input.name, candidateId: reg }] : []);
     const added = out.accepted.map((s) => ({ registrationNumber: s.candidateId, pages: s.pages, readFrom: s.identity }));
+    // Never say "saved" unless the exam record really holds the script and its file is readable.
+    if (out.accepted.length) {
+      const after = await load(userId, examId);
+      for (const a of out.accepted) {
+        const sub = after.submissions.find((x) => x.candidateId === a.candidateId);
+        const readable = sub && deps.fileExists ? await deps.fileExists(userId, sub.fileId).catch(() => false) : !!sub;
+        if (!readable) return fail('STORAGE_FAILED', 'The paper could not be stored, so nothing was saved. Try attaching it again.');
+      }
+    }
+    const dup = out.rejected[0]?.reason?.match(/is identical to the script of (\S+?)\.?$/);
+    if (!added.length && dup) return { added: 0, alreadySaved: dup[1], tell: `This exact paper is already saved in this examination (registration number ${dup[1]}). Nothing new was added; do not attach it again.` };
     if (!added.length) return { added: 0, problem: out.rejected[0]?.reason ?? out.rejected[0]?.code ?? 'The script could not be used.', tell: 'Tell the lecturer why, and ask for a clearer scan or the registration number.' };
     return { added: added.length, scripts: added, tell: added.length === 1 ? `Saved. Registration number ${added[0].registrationNumber}, ${added[0].pages} page(s). Attach the next paper, or call makdive_next_scripts to start marking.` : `Saved ${added.length} scripts. Call makdive_next_scripts to start marking.` };
   }

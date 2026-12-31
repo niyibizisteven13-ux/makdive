@@ -86,7 +86,8 @@ export function createRecords(deps: RecordsDeps) {
       const exam = await deps.exams.get(examId, userId);
       if (!exam) throw new RecordsError('NOT_FOUND', 'No such examination.', 404);
       const { list } = deps.summaries(exam);
-      const set = [...exam.artifacts].reverse().find((a) => a.status === 'ready');
+      // The newest finished export (by its own date, whatever order they are stored in): earlier ones are drafts.
+      const set = [...exam.artifacts].filter((a) => a.status === 'ready').sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
       let saved = 0, withMarked = 0;
       for (const s of list) {
         const res = exam.results[s.submissionId];

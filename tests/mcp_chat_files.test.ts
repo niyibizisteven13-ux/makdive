@@ -13,6 +13,7 @@ import type { ExamRecord } from '../server/services/exams/types.ts';
 const U = 'lecturer-1';
 const PDF = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(40, 1)]);
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(30, 2)]);
+const pub = async () => ['93.184.216.34'];
 const res = (body: Buffer | string, init: ResponseInit = {}) => new Response(body as any, { status: 200, ...init });
 
 test('files are accepted only from OpenAI\u2019s hosts, over HTTPS, never by address', () => {
@@ -30,18 +31,20 @@ test('what a file really is comes from its bytes, not its name', () => {
 
 test('downloading: a real scan comes back named safely; wrong hosts, wrong types, big files and bad redirects are refused', async () => {
   const hosts = ['oaiusercontent.com'];
-  const f = await fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a/b?x=1', file_name: '../../etc/REG037 scan.pdf' }, { hosts, fetchImpl: (async () => res(PDF)) as any });
+  const f = await fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a/b?x=1', file_name: '../../etc/REG037 scan.pdf' }, { hosts, resolve: pub, fetchImpl: (async () => res(PDF)) as any });
   assert.equal(f.mime, 'application/pdf'); assert.equal(f.name, 'REG037 scan.pdf'); assert.equal(f.data.length, PDF.length);
-  const named = await fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a/photo' }, { hosts, fetchImpl: (async () => res(PNG)) as any });
+  const named = await fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a/photo' }, { hosts, resolve: pub, fetchImpl: (async () => res(PNG)) as any });
   assert.equal(named.name, 'photo.png');
   const rej = (p: Promise<unknown>, code: string) => assert.rejects(p, (e: any) => e instanceof ChatFileError && e.code === code);
-  await rej(fetchChatFile({ download_url: 'https://evil.example/a' }, { hosts, fetchImpl: (async () => res(PDF)) as any }), 'FILE_HOST');
-  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, fetchImpl: (async () => res('<html>nope</html>')) as any }), 'FILE_TYPE');
-  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, maxBytes: 20, fetchImpl: (async () => res(PDF)) as any }), 'FILE_TOO_LARGE');
-  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, fetchImpl: (async () => res('x', { status: 404 })) as any }), 'FILE_UNAVAILABLE');
-  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, fetchImpl: (async () => res('', { status: 302, headers: { location: 'https://169.254.169.254/latest' } })) as any }), 'FILE_HOST');
+  process.env.MCP_FILE_HOSTS_STRICT = 'on';
+  await rej(fetchChatFile({ download_url: 'https://evil.example/a' }, { hosts, resolve: pub, fetchImpl: (async () => res(PDF)) as any }), 'FILE_HOST');
+  delete process.env.MCP_FILE_HOSTS_STRICT;
+  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, resolve: pub, fetchImpl: (async () => res('<html>nope</html>')) as any }), 'FILE_TYPE');
+  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, resolve: pub, maxBytes: 20, fetchImpl: (async () => res(PDF)) as any }), 'FILE_TOO_LARGE');
+  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, resolve: pub, fetchImpl: (async () => res('x', { status: 404 })) as any }), 'FILE_EXPIRED');
+  await rej(fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, resolve: pub, fetchImpl: (async () => res('', { status: 302, headers: { location: 'https://169.254.169.254/latest' } })) as any }), 'FILE_HOST');
   const hop = (async (u: URL) => (u.hostname === 'files.oaiusercontent.com' ? res('', { status: 302, headers: { location: 'https://cdn.oaiusercontent.com/real' } }) : res(PDF))) as any;
-  assert.equal((await fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, fetchImpl: hop })).mime, 'application/pdf', 'a redirect inside the allowed hosts is followed');
+  assert.equal((await fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, resolve: pub, fetchImpl: hop })).mime, 'application/pdf', 'a redirect inside the allowed hosts is followed');
 });
 
 async function setup(...consents: boolean[]) {
@@ -51,7 +54,7 @@ async function setup(...consents: boolean[]) {
     ids.push((await store.create(U, { title: `Exam ${i + 1}`, passPercent: 50, questionPaper: null, schemes: [], submissions: [], runs: [], results: {}, resultRevision: 0, audit: [], artifacts: [], ...(consent ? { externalAi: { enabled: true, at: '', by: U } } : {}) } as any)).id);
   }
   const seen: any[] = []; let n = 54;
-  const ext = createExternalMarking({ store, documents: { get: async () => null } as any, addScripts: async (u, e, files, mapping) => { seen.push({ u, e, files, mapping }); const reg = mapping[0]?.candidateId ?? `REG0${++n}`; return { accepted: [{ candidateId: reg, identity: mapping.length ? 'manifest' : 'filename', pages: 3, fileName: files[0].name }], rejected: [] }; } });
+  const ext = createExternalMarking({ store, documents: { get: async () => null } as any, addScripts: async (u, e, files, mapping) => { seen.push({ u, e, files, mapping }); const reg = mapping[0]?.candidateId ?? `REG0${++n}`; await store.update(e, u, (x) => { x.submissions.push({ id: reg, candidateId: reg, fileId: `f-${reg}`, fileName: files[0].name, mime: 'application/pdf', sha256: reg, pages: 3, uploadedAt: '', state: 'queued', stateAt: '', identity: 'filename' } as any); }); return { accepted: [{ candidateId: reg, identity: mapping.length ? 'manifest' : 'filename', pages: 3, fileName: files[0].name }], rejected: [] }; } });
   return { ext, ids, id: ids[0], seen };
 }
 const run = (ext: any, args: unknown, fetchFile: any, userId = U) => createMcpHandler(examTools(ext, { fetchFile }), { name: 't', version: '1' })({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'makdive_add_script_files', arguments: args } }, { userId, scopes: new Set(['exams:mark']) }).then((r: any) => { const t = r.body.result?.content?.[0]?.text ?? ''; return { text: t as string, error: !!r.body.result?.isError || !!r.body.error }; });
