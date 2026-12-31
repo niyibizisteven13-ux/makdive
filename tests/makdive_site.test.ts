@@ -10,10 +10,10 @@ async function get(path: string, host: string, method = 'GET') {
   const app = express(); app.use(createMakdiveSiteRouter()); app.use((_q, r) => r.status(204).end());
   const server = app.listen(0);
   try {
-    return await new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: () => Promise<string> }>((resolve, reject) => {
+    return await new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: () => Promise<string>; bytes: Buffer }>((resolve, reject) => {
       const req = http.request({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, path, method, headers: { host } }, (res) => {
-        let body = ''; res.setEncoding('utf8'); res.on('data', (c) => (body += c));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: async () => body }));
+        const parts: Buffer[] = []; res.on('data', (c) => parts.push(c));
+        res.on('end', () => { const bytes = Buffer.concat(parts); resolve({ status: res.statusCode ?? 0, headers: res.headers, text: async () => bytes.toString('utf8'), bytes }); });
       });
       req.on('error', reject); req.end();
     });
@@ -73,6 +73,14 @@ test('the home page and the sign-in screen use one shared marking backdrop, with
   assert.ok(html.includes(backdropHtml()), 'the home page contains the shared markup');
   assert.ok(html.includes(BACKDROP_CSS.slice(0, 80)), 'and its styles');
   assert.equal((html.match(/class="mkb-row"/g) ?? []).length, BACKDROP_ROWS);
-  assert.doesNotMatch(html, /<script|<img|<video/i);
+  assert.doesNotMatch(html, /<script|<video/i); assert.equal((html.match(/<img/gi) ?? []).length, 1, 'one picture only: the lecturer background'); assert.match(html, /<img src="\/lecturer\.webp"/);
   assert.match(BACKDROP_CSS, /prefers-reduced-motion/);
+});
+
+test('the home page background picture is served, labelled as an illustration, and is for laptops only', async () => {
+  const img = await get('/lecturer.webp', 'makdive.com'); assert.equal(img.status, 200); assert.equal(img.headers['content-type'], 'image/webp');
+  const buf = img.bytes; assert.equal(buf.subarray(0, 4).toString('latin1'), 'RIFF'); assert.equal(buf.subarray(8, 12).toString('latin1'), 'WEBP');
+  const html = await (await get('/', 'makdive.com')).text();
+  assert.match(html, /Illustrative reconstruction/); assert.match(html, /@media\(min-width:1024px\)\{\s*\.bgpic\{display:block/); assert.match(html, /\.bgpic\{display:none\}/);
+  assert.match(html, /scrollbar-width:none/);
 });

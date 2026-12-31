@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { MAKDIVE_ICON_SVG, MAKDIVE_PNG } from '../services/makdiveAssets.js';
 import { makdiveManifest } from '../services/makdiveShell.js';
 import { BACKDROP_CSS, backdropHtml } from '../../shared/markingBackdrop.js';
+import { LECTURER_SIZE, LECTURER_WEBP } from '../services/makdiveLecturer.js';
 
 /**
  * The Makdive public site. It answers only on the hosts listed in MAKDIVE_SITE_HOSTS (default makdive.makdive.space,
@@ -85,6 +86,25 @@ footer .r{margin-left:auto;display:flex;gap:22px;flex-wrap:wrap}
 .hero h1{animation-delay:.06s}.hero .lead{animation-delay:.14s}.hero .cta{animation-delay:.22s}.stage{animation:rise 1s .3s cubic-bezier(.2,.7,.2,1) both}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}
 @media(max-width:700px){nav .hide{display:none}.hero{padding-top:56px}section{padding:84px 0}.paper{font-size:19px;padding:26px 22px}.stage{margin-top:48px}}
+
+/* No scroll bar on the home page (it still scrolls). On a laptop the first screen has a picture behind the hero: a lecturer marking papers. */
+html{scrollbar-width:none;-ms-overflow-style:none}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none;width:0;height:0}
+.bgpic{display:none}
+@media(min-width:1024px){
+.bgpic{display:block;position:absolute;left:0;right:0;top:0;height:min(100%,max(780px,100vh));z-index:-1;overflow:hidden;background:#000;
+-webkit-mask-image:linear-gradient(180deg,#000 0,#000 72%,transparent 100%);mask-image:linear-gradient(180deg,#000 0,#000 72%,transparent 100%);animation:bgIn 1.6s ease-out both}
+.bgpic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:72% 38%;transform-origin:70% 45%;animation:kb 28s ease-in-out infinite alternate;will-change:transform}
+.bgpic::after{content:"";position:absolute;inset:0;background:radial-gradient(95% 85% at 50% 42%,rgba(0,0,0,.72) 0,rgba(0,0,0,.5) 48%,rgba(0,0,0,.2) 100%),linear-gradient(0deg,rgba(0,0,0,.45),transparent 35%)}
+.bgpic .glow{position:absolute;right:-4%;top:-8%;width:42%;height:44%;background:radial-gradient(closest-side,rgba(255,196,120,.5),rgba(255,170,80,.14) 55%,transparent 75%);mix-blend-mode:screen;z-index:1;pointer-events:none;animation:lamp 6s ease-in-out infinite alternate}
+.hero .mkb{background:transparent}
+.hero .lead,.hero .link,.hero .pill{text-shadow:0 1px 20px rgba(0,0,0,.65)}
+.bgcap{display:block;position:absolute;right:24px;top:calc(min(100%,max(780px,100vh)) - 40px);z-index:1;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.55)}
+}
+.bgcap{display:none}
+@keyframes bgIn{from{opacity:0}to{opacity:1}}
+@keyframes kb{from{transform:scale(1.03) translate3d(0,0,0)}to{transform:scale(1.14) translate3d(-2%,-1.2%,0)}}
+@keyframes lamp{from{opacity:.5}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.bgpic,.bgpic img,.bgpic .glow{animation:none!important}}
 `;
 
 const page = () => `<!doctype html>
@@ -99,7 +119,7 @@ const page = () => `<!doctype html>
 <a class="l hide" href="#how">How it works</a><a class="l hide" href="#ai">Your AI</a><a class="l hide" href="#control">Control</a>
 <div class="r"><a class="l hide" href="/login">Log in</a><a class="btn sm" href="/signup">Get started</a></div></div></nav>
 
-<header class="hero">${backdropHtml()}<div class="wrap">
+<header class="hero"><div class="bgpic" aria-hidden="true"><img src="/lecturer.webp" width="${LECTURER_SIZE.width}" height="${LECTURER_SIZE.height}" alt="" fetchpriority="high" decoding="async"><span class="glow"></span></div><span class="bgcap">Illustrative reconstruction</span>${backdropHtml()}<div class="wrap">
 <div class="pill">Early access</div>
 <h1>Marking,<br>made visible.</h1>
 <p class="lead">Marked papers that look marked.<br>You approve.</p>
@@ -193,6 +213,7 @@ export function createMakdiveSiteRouter(hosts: Set<string> | null = makdiveHosts
       res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' });
       return res.send(page());
     }
+    if (req.path === '/lecturer.webp') return res.set({ 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' }).type('image/webp').send(LECTURER_WEBP);
     if (req.path === '/robots.txt') return res.type('text/plain').send('User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /exams\nDisallow: /notebooks\n');
     const html = (body: string) => res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' }).send(body);
     if (req.path === '/privacy') return html(PRIVACY);
