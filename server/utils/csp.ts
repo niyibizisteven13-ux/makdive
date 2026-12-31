@@ -9,8 +9,8 @@
 
 const APP = [
   "default-src 'self'",
-  "script-src 'self' 'wasm-unsafe-eval' blob: https://telegram.org",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "script-src 'self' 'wasm-unsafe-eval' blob: https://accounts.google.com/gsi/client",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
   "media-src 'self' data: blob: https:",
@@ -19,7 +19,7 @@ const APP = [
   // nothing to the outside. Without it, every PDF preview fails in production while working in development.
   "connect-src 'self' blob: https: wss:",
   "worker-src 'self' blob:",
-  "frame-src 'self' blob: data: https://www.youtube-nocookie.com",
+  "frame-src 'self' blob: data: https://www.youtube-nocookie.com https://accounts.google.com/gsi/",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self' https:",

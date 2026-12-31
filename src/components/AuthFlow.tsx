@@ -3,8 +3,23 @@ import { authService, AuthError, User } from '../auth/authService';
 import { Spinner } from './Spinner';
 import { sanitizeNext } from '../auth/sanitizeNext';
 import { MfaStep } from './MfaStep';
+import '../styles/auth.css';
 
 export type AuthFlowStep = 'start' | 'email' | 'code' | 'name' | 'success' | 'mfa';
+
+/** Loads Google's sign-in library once. Resolves to its id API, or null if it cannot load (blocked, offline). */
+let gsiPromise: Promise<any> | null = null;
+function loadGoogleIdentity(): Promise<any> {
+  if ((window as any).google?.accounts?.id) return Promise.resolve((window as any).google.accounts.id);
+  gsiPromise ??= new Promise((resolve) => {
+    const el = document.createElement('script');
+    el.src = 'https://accounts.google.com/gsi/client'; el.async = true; el.defer = true;
+    el.onload = () => resolve((window as any).google?.accounts?.id ?? null);
+    el.onerror = () => { gsiPromise = null; resolve(null); };
+    document.head.appendChild(el);
+  });
+  return gsiPromise;
+}
 
 export function AuthFlow({
   t,
@@ -13,6 +28,7 @@ export function AuthFlow({
   onLoginSuccess,
   onCreateAccount,
   googleEnabled = true,
+  googleClientId,
   onTerms,
   onPrivacy,
 }: {
@@ -23,6 +39,8 @@ export function AuthFlow({
   onCreateAccount?: () => void;
   /** Show "Continue with Google". False when the server has no Google sign-in set up. */
   googleEnabled?: boolean;
+  /** When set, Google's one-tap prompt appears as soon as the page opens. */
+  googleClientId?: string | null;
   onTerms: () => void;
   onPrivacy: () => void;
 }) {
@@ -118,6 +136,33 @@ export function AuthFlow({
       setLoading(false);
     }
   };
+
+  // Google's one-tap prompt: it asks "Continue as ...?" straight away, with no click, for people already signed in to Google.
+  const oneTapRef = useRef<(credential: string) => void>(() => undefined);
+  oneTapRef.current = async (credential: string) => {
+    setErrorMessage(null);
+    setLoading(true);
+    try {
+      const { user, isNewUser } = await authService.googleOneTap(credential);
+      setCurrentUser(user);
+      if (isNewUser) setStep('name'); else finishSuccess(user);
+    } catch (err: any) {
+      if (err instanceof AuthError && err.code === 'mfa_required') setStep('mfa');
+      else if (err instanceof AuthError && err.code === 'signup_disabled') setErrorMessage(t('errSignupDisabled'));
+      else if (err instanceof AuthError && err.code === 'google_unverified') setErrorMessage(t('errGoogleUnverified'));
+      else setErrorMessage(t('errGoogle'));
+    } finally { setLoading(false); }
+  };
+  useEffect(() => {
+    if (!googleEnabled || !googleClientId || step !== 'start') return;
+    let cancelled = false;
+    loadGoogleIdentity().then((gid) => {
+      if (cancelled || !gid) return;
+      gid.initialize({ client_id: googleClientId, callback: (r: { credential?: string }) => { if (r.credential) oneTapRef.current(r.credential); }, auto_select: false, cancel_on_tap_outside: false, use_fedcm_for_prompt: true, itp_support: true });
+      gid.prompt();
+    });
+    return () => { cancelled = true; try { (window as any).google?.accounts?.id?.cancel(); } catch { /* the prompt may not be open */ } };
+  }, [googleEnabled, googleClientId, step]);
 
   const handleCodeVerify = async (codeToVerify?: string) => {
     const targetCode = codeToVerify || code;

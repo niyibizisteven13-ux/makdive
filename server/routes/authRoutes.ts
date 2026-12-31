@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import {
   googleStart,
   googleCallback,
+  googleOneTap,
   emailStart,
   emailVerify,
   getMe,
@@ -34,8 +35,9 @@ const logErrors = (name: string, h: any) =>
   };
 
 /** Which sign-in methods this server offers, so the page shows only those that work. */
-router.get('/providers', (_req, res) => res.json({ google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET), email: true }));
+router.get('/providers', (_req, res) => res.json({ google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET), googleClientId: process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET ? process.env.GOOGLE_CLIENT_ID : null, email: true }));
 router.get('/google/start', logErrors('googleStart', googleStart));
+router.post('/google/onetap', authLimiter, logErrors('googleOneTap', googleOneTap));
 router.get('/google/callback', logErrors('googleCallback', googleCallback));
 router.post('/email/start', otpRequestIpLimiter, otpRequestEmailLimiter, logErrors('emailStart', emailStart));
 router.post('/email/verify', otpVerifyIpLimiter, otpVerifyEmailLimiter, logErrors('emailVerify', emailVerify));

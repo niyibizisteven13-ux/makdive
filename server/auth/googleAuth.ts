@@ -79,3 +79,13 @@ export async function verifyGoogleCode(code: string, codeVerifier: string, expec
     emailVerified: payload.email_verified,
   };
 }
+
+/** Checks an ID token that Google's one-tap prompt handed to our page: signed by Google, meant for this app, and the email is verified. */
+export async function verifyGoogleIdToken(idToken: string) {
+  if (!CLIENT_ID) throw new Error('google_failed: Google sign-in is not set up.');
+  const ticket = await oauth2Client.verifyIdToken({ idToken, audience: CLIENT_ID });
+  const payload = ticket.getPayload();
+  if (!payload || !payload.sub || !payload.email) throw new Error('google_failed: Invalid ID token payload.');
+  if (!payload.email_verified) throw new Error('google_unverified');
+  return { sub: payload.sub, email: payload.email, name: payload.name || payload.email.split('@')[0], picture: payload.picture, emailVerified: true };
+}

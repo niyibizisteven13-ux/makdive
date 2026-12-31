@@ -1,0 +1,23 @@
+/* Sign-in screens: Google and email buttons, fields, errors. Colours come from the variables the page sets (black and white). */
+.auth{--danger:#ff7a7a;--on-accent:#000;--accent-hover:#e5e5e5;width:100%;display:flex;flex-direction:column;gap:12px}
+.pill{display:flex;align-items:center;justify-content:center;gap:10px;height:50px;border-radius:999px;border:1px solid var(--btn-border,transparent);background:var(--btn-bg,#fff);color:var(--btn-text,#000);font-size:16px;font-weight:600;cursor:pointer;transition:background .15s,transform .05s}
+.pill:hover{background:var(--btn-hover,#e5e5e5)}
+.pill:active{transform:scale(.99)}
+.pill:disabled{opacity:.55;cursor:not-allowed}
+.pill svg{width:20px;height:20px;flex:none}
+.or{display:flex;align-items:center;gap:14px;color:var(--muted);font-size:14px;line-height:1}
+.or:before,.or:after{content:"";flex:1;height:1px;background:var(--border)}
+.field{position:relative;height:60px;border:1px solid var(--border);border-radius:14px;background:var(--field);transition:border-color .15s,box-shadow .15s}
+.field:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.field.error{border-color:var(--danger)!important;box-shadow:0 0 0 1px var(--danger)!important}
+.field label{position:absolute;left:16px;top:9px;font-size:13px;color:var(--muted);pointer-events:none}
+.field:focus-within label{color:var(--accent-text)}
+.field.error label{color:var(--danger)}
+.field input{position:absolute;inset:0;width:100%;height:100%;padding:26px 16px 6px;border:0;outline:0;background:transparent;color:var(--text);font-size:17px;border-radius:14px}
+.go{height:50px;border:0;border-radius:999px;background:var(--accent);color:var(--on-accent);font-size:16px;font-weight:600;cursor:pointer;transition:background .15s}
+.go:hover:not(:disabled){background:var(--accent-hover)}
+.go:disabled{background:var(--border);color:var(--muted);cursor:not-allowed}
+.err{margin:4px 0 0;font-size:13px;color:var(--danger);font-weight:500}
+.back-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.back-btn{background:none;border:0;color:var(--muted);font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;padding:0}
+.back-btn:hover{color:var(--text)}

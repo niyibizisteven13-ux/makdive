@@ -38,6 +38,8 @@ export interface AuthService {
   requestEmailOtp(i: { email: string; locale?: string }): Promise<{ retryAfter: number }>;
   verifyEmailOtp(i: { email: string; code: string }): Promise<{ user: User; isNewUser: boolean }>;
   loginWithGoogle(next?: string): void;
+  /** Finishes a Google one-tap sign-in with the signed ID token Google gave the page. */
+  googleOneTap(credential: string): Promise<{ user: User; isNewUser: boolean }>;
   updateProfile(i: { name?: string; locale?: string }): Promise<User>;
   logout(): Promise<void>;
 }
@@ -106,6 +108,18 @@ export const authService: AuthService = {
       if (err instanceof AuthError) throw err;
       throw new AuthError('code_invalid', err.message || 'Verification failed');
     }
+  },
+
+  async googleOneTap(credential: string) {
+    let res: Response;
+    try {
+      res = await fetch(getApiUrl('/api/auth/google/onetap'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'makdive' }, credentials: 'include', body: JSON.stringify({ credential }) });
+    } catch (err: any) { throw new AuthError('network', err.message || 'Network error'); }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.mfaRequired) throw new AuthError('mfa_required', 'A passkey is needed to finish signing in');
+    if (!res.ok || !data.user) throw new AuthError(data.error?.code || 'google_failed', 'Google sign-in failed');
+    if (data.accessToken) setAccessToken(data.accessToken, data.expiresIn || 900);
+    return { user: normalizeUser(data.user), isNewUser: !!data.isNewUser };
   },
 
   loginWithGoogle(next?: string) {

@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../db.js';
 import { writeAuditLog } from '../../production/auth.js';
-import { getGoogleAuthUrl, verifyGoogleCode, isInAppBrowser } from '../auth/googleAuth.js';
+import { getGoogleAuthUrl, verifyGoogleCode, verifyGoogleIdToken, isInAppBrowser } from '../auth/googleAuth.js';
 import { normalizeEmail, createEmailCode, verifyEmailCode } from '../auth/emailCode.js';
 import { getEmailSender, getVerificationEmailContent, ConsoleEmailSender } from '../email/EmailSender.js';
 import { sanitizeNext } from '../auth/sanitizeNext.js';
@@ -122,34 +122,12 @@ export async function googleStart(req: Request, res: Response) {
   }
 }
 
-export async function googleCallback(req: Request, res: Response) {
-  const { code, state, error } = req.query;
-  const postLoginRoute = process.env.POST_LOGIN_ROUTE || '/dashboard';
 
-  if (error || !code || !state) {
-    return res.redirect(302, `/login?auth_error=google_cancelled`);
-  }
+type GoogleUser = { sub: string; email: string; name: string; picture?: string | null; emailVerified: boolean };
 
-  try {
-    const rawCookie = req.cookies?.google_auth_state;
-    if (!rawCookie) {
-      return res.redirect(302, `/login?auth_error=google_failed`);
-    }
-
-    res.clearCookie('google_auth_state', { path: '/api/auth/google' });
-    const cookieParsed = JSON.parse(rawCookie);
-
-    if (cookieParsed.state !== state) {
-      return res.redirect(302, `/login?auth_error=google_failed`);
-    }
-
-    const googleUser = await verifyGoogleCode(code as string, cookieParsed.verifier, cookieParsed.nonce);
-
-    if (!googleUser.emailVerified) {
-      return res.redirect(302, `/login?auth_error=google_unverified`);
-    }
-
-    const normalizedEmail = normalizeEmail(googleUser.email);
+/** The account for a Google sign-in: the one already linked, the one with the same email, or a new one when sign-up is open. */
+async function resolveGoogleUser(googleUser: GoogleUser): Promise<{ user: any; isNewUser: boolean } | { error: 'signup_disabled' }> {
+  const normalizedEmail = normalizeEmail(googleUser.email);
 
     // Check if identity exists by google sub
     let identity = await prisma.identity.findUnique({
@@ -185,7 +163,7 @@ export async function googleCallback(req: Request, res: Response) {
         });
       } else {
         if (!isPublicSignupAllowed()) {
-          return res.redirect(302, '/login?auth_error=signup_disabled');
+          return { error: 'signup_disabled' };
         }
         // Create new user
         isNewUser = true;
@@ -210,6 +188,72 @@ export async function googleCallback(req: Request, res: Response) {
         });
       }
     }
+
+  return { user, isNewUser };
+}
+
+/**
+ * Google's one-tap prompt: the page receives a signed ID token from Google and posts it here. Same account rules and the same session
+ * as the redirect sign-in. Only our own page may call it (the custom header cannot be sent cross-site without our permission).
+ */
+export async function googleOneTap(req: Request, res: Response) {
+  try {
+    if (req.get('x-requested-with') !== 'makdive') return res.status(403).json({ error: { code: 'forbidden' } });
+    const credential = typeof req.body?.credential === 'string' ? req.body.credential : '';
+    if (!credential || credential.length > 4096) return res.status(400).json({ error: { code: 'invalid_request' } });
+    let googleUser: GoogleUser;
+    try { googleUser = await verifyGoogleIdToken(credential); }
+    catch (e: any) { return res.status(401).json({ error: { code: String(e?.message).includes('unverified') ? 'google_unverified' : 'google_failed' } }); }
+    const resolved = await resolveGoogleUser(googleUser);
+    if ('error' in resolved) return res.status(403).json({ error: { code: resolved.error } });
+    const { user, isNewUser } = resolved;
+    if (user.disabledAt) return res.status(401).json({ error: { code: 'google_failed' } });
+    if (await hasSecondFactor(user.id)) {
+      await holdForSecondFactor(res, user.id, '/dashboard');
+      await writeAuditLog(user.id, 'LOGIN_GOOGLE_PASSKEY_PENDING', 'User', user.id, {});
+      return res.json({ mfaRequired: true });
+    }
+    await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+    await startSession(req, res, user.id);
+    await writeAuditLog(user.id, 'LOGIN_GOOGLE', 'User', user.id, { email: normalizeEmail(googleUser.email) });
+    return res.json({ accessToken: signAccessToken(user), expiresIn: 900, isNewUser, user: buildAuthenticatedUser(user) });
+  } catch (err: any) {
+    console.error('Google one-tap error:', process.env.NODE_ENV === 'production' ? 'failed' : err);
+    return res.status(500).json({ error: { code: 'server_error' } });
+  }
+}
+
+export async function googleCallback(req: Request, res: Response) {
+  const { code, state, error } = req.query;
+  const postLoginRoute = process.env.POST_LOGIN_ROUTE || '/dashboard';
+
+  if (error || !code || !state) {
+    return res.redirect(302, `/login?auth_error=google_cancelled`);
+  }
+
+  try {
+    const rawCookie = req.cookies?.google_auth_state;
+    if (!rawCookie) {
+      return res.redirect(302, `/login?auth_error=google_failed`);
+    }
+
+    res.clearCookie('google_auth_state', { path: '/api/auth/google' });
+    const cookieParsed = JSON.parse(rawCookie);
+
+    if (cookieParsed.state !== state) {
+      return res.redirect(302, `/login?auth_error=google_failed`);
+    }
+
+    const googleUser = await verifyGoogleCode(code as string, cookieParsed.verifier, cookieParsed.nonce);
+
+    if (!googleUser.emailVerified) {
+      return res.redirect(302, `/login?auth_error=google_unverified`);
+    }
+
+    const resolved = await resolveGoogleUser(googleUser);
+    if ('error' in resolved) return res.redirect(302, `/login?auth_error=${resolved.error}`);
+    const { user, isNewUser } = resolved;
+    const normalizedEmail = normalizeEmail(googleUser.email);
 
     if (user.disabledAt) {
       return res.redirect(302, `/login?auth_error=google_failed`);
