@@ -84,3 +84,10 @@ test('the home page background picture is served, labelled as an illustration, a
   assert.match(html, /Illustrative reconstruction/); assert.match(html, /@media\(min-width:1024px\)\{\s*\.bgpic\{display:block/); assert.match(html, /\.bgpic\{display:none\}/);
   assert.match(html, /scrollbar-width:none/);
 });
+
+test('the Your AI section shows the Claude and ChatGPT marks and says it is ready for production', async () => {
+  const html = await (await get('/', 'makdive.com')).text();
+  assert.match(html, /Ready for production\./); assert.doesNotMatch(html, /in testing/);
+  const logos = /<div class="logos">([\s\S]*?)<\/div>/.exec(html)![1];
+  assert.equal((logos.match(/<svg/g) ?? []).length, 2); assert.match(logos, /Claude<\/span>/); assert.match(logos, /ChatGPT<\/span>/); assert.doesNotMatch(logos, /<script|<img/);
+});

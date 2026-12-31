@@ -3,6 +3,7 @@ import { MAKDIVE_ICON_SVG, MAKDIVE_PNG } from '../services/makdiveAssets.js';
 import { makdiveManifest } from '../services/makdiveShell.js';
 import { BACKDROP_CSS, backdropHtml } from '../../shared/markingBackdrop.js';
 import { LECTURER_SIZE, LECTURER_WEBP } from '../services/makdiveLecturer.js';
+import { CLAUDE_MARK, OPENAI_MARK } from '../services/makdiveBrands.js';
 
 /**
  * The Makdive public site. It answers only on the hosts listed in MAKDIVE_SITE_HOSTS (default makdive.makdive.space,
@@ -76,7 +77,7 @@ h2{font-size:clamp(36px,6.5vw,72px);line-height:1.03;letter-spacing:-.05em;margi
 .four span{color:var(--mute);font-size:17px;line-height:1.3;display:block}
 section.dark .four span{color:#a1a1a6}
 .logos{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:44px}
-.logos span{border:1px solid #3a3a3c;border-radius:999px;padding:10px 20px;font-size:17px;font-weight:500}
+.logos span{display:inline-flex;align-items:center;gap:10px;border:1px solid #3a3a3c;border-radius:999px;padding:11px 22px 11px 16px;font-size:17px;font-weight:500;background:rgba(255,255,255,.03)}.logos svg{display:block;flex:none}.ready{margin:30px 0 0;font-size:15px;color:#a1a1a6;display:inline-flex;align-items:center;gap:9px}.ready i{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(16,163,127,.18)}
 footer{padding:36px 0 56px;color:var(--mute);font-size:13px}
 footer .wrap{display:flex;gap:22px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line);padding-top:24px}
 footer .brand{color:var(--ink);font-size:15px}
@@ -145,8 +146,8 @@ const page = () => `<!doctype html>
 <section id="ai" class="dark center"><div class="wrap">
 <h2>Your AI.<br>Your pile.</h2>
 <p class="big mute">Connect Claude or ChatGPT. Marking runs on your own plan.</p>
-<div class="logos"><span>Claude</span><span>ChatGPT</span></div>
-<p class="mute" style="margin:28px 0 0;font-size:15px">Connectors are new and in testing. Start small.</p>
+<div class="logos"><span>${CLAUDE_MARK}Claude</span><span>${OPENAI_MARK}ChatGPT</span></div>
+<p class="ready"><i></i>Ready for production.</p>
 </div></section>
 
 <section id="control" class="center"><div class="wrap">
