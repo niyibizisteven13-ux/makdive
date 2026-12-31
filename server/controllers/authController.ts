@@ -159,7 +159,7 @@ export async function googleCallback(req: Request, res: Response) {
           providerUserId: googleUser.sub,
         },
       },
-      include: { user: { include: { settings: true, subscription: true } } },
+      include: { user: { include: { settings: true } } },
     });
 
     let user: any;
@@ -171,7 +171,7 @@ export async function googleCallback(req: Request, res: Response) {
       // Check if user exists by email
       user = await prisma.user.findUnique({
         where: { email: normalizedEmail },
-        include: { settings: true, subscription: true },
+        include: { settings: true },
       });
 
       if (user) {
@@ -198,7 +198,7 @@ export async function googleCallback(req: Request, res: Response) {
             avatarUrl: googleUser.picture,
             settings: { create: { preferredLanguage: 'en' } },
           },
-          include: { settings: true, subscription: true },
+          include: { settings: true },
         });
 
         await prisma.identity.create({
@@ -321,7 +321,7 @@ export async function emailVerify(req: Request, res: Response) {
 
     let user = await prisma.user.findUnique({
       where: { email: normalized },
-      include: { settings: true, subscription: true },
+      include: { settings: true },
     });
 
     let isNewUser = false;
@@ -344,7 +344,7 @@ export async function emailVerify(req: Request, res: Response) {
           emailVerifiedAt: new Date(),
           settings: { create: { preferredLanguage: 'en' } },
         },
-        include: { settings: true, subscription: true },
+        include: { settings: true },
       });
 
       await prisma.identity.create({
@@ -426,7 +426,7 @@ export async function getMe(req: Request, res: Response) {
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      include: { settings: true, subscription: true },
+      include: { settings: true },
     });
 
     if (!user || user.disabledAt) {
@@ -481,7 +481,7 @@ export async function patchMe(req: Request, res: Response) {
     const updatedUser = await prisma.user.update({
       where: { id: userId },
       data: updateData,
-      include: { settings: true, subscription: true },
+      include: { settings: true },
     });
 
     if (typeof locale === 'string' && ['en', 'rw', 'fr'].includes(locale.toLowerCase())) {
@@ -563,7 +563,7 @@ export async function refreshTokenHandler(req: Request, res: Response) {
     const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
     const session = await prisma.refreshSession.findUnique({
       where: { tokenHash },
-      include: { user: { include: { settings: true, subscription: true } } },
+      include: { user: { include: { settings: true } } },
     });
 
     if (!session || !session.user || session.revokedAt || session.expiresAt < new Date() || session.user.disabledAt) {
