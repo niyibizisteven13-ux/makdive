@@ -65,6 +65,7 @@ export const externalMarking = createExternalMarking({
   store: examStore, documents: documentService,
   pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),
   requestExport: async (u, e) => { const r = await examService.requestExport(u, e); return { fresh: r.fresh }; },
+  addScripts: async (u, e, files, mapping) => { const r = await examService.addSubmissions(u, e, files, mapping); return { accepted: r.accepted, rejected: r.rejected as any }; },
   reviewUrl: (e) => `${publicUrl()}/exams/${encodeURIComponent(e)}`,
   liveLink: (u, e) => { try { return `${publicUrl()}/live/${signUploadLink(u, e, getFileUrlSecret(), Date.now(), undefined, 'live')}`; } catch { return null; } },
   uploadLink: (u, e) => { try { return `${publicUrl()}/u/${signUploadLink(u, e, getFileUrlSecret())}`; } catch { return null; } },

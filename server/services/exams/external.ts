@@ -37,6 +37,8 @@ export interface ExternalDeps {
   requestExport?: (userId: string, examId: string) => Promise<{ fresh: boolean }>;
   /** The signed-in lecturer's review page for one exam. */
   reviewUrl?: (examId: string) => string;
+  /** Adds script files to an exam (the exam service's own intake: names, registration numbers, pages). */
+  addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string }>, mapping: Array<{ fileName: string; candidateId: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
 }
 
 export const EXTERNAL_ACTOR = 'external-ai';
@@ -245,6 +247,20 @@ export function createExternalMarking(deps: ExternalDeps) {
     return { title: e.title, count: scripts.length, scripts, use: 'These are the saved marking notes. The lecturer can give them to any AI to explain a mark, check an appeal, compare markers or write feedback. They contain no student writing and no names.' };
   }
 
+  /**
+   * A paper the lecturer attached in the chat (ChatGPT passes the file). It is stored with the exam like any uploaded script, so the lecturer
+   * sees the original in Makdive and it can be marked, annotated and kept in the student's record. Registration number only, never a name.
+   */
+  async function addScriptFile(userId: string, examId: string, input: { name: string; mime: string; data: Buffer; registrationNumber?: string }) {
+    const e = await load(userId, examId); requireConsent(e);
+    if (!deps.addScripts) return fail('UPLOAD_UNAVAILABLE', 'Adding scripts from the chat is not set up on this server.');
+    const reg = input.registrationNumber?.trim().toUpperCase().slice(0, 60);
+    const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], reg ? [{ fileName: input.name, candidateId: reg }] : []);
+    const added = out.accepted.map((s) => ({ registrationNumber: s.candidateId, pages: s.pages, readFrom: s.identity }));
+    if (!added.length) return { added: 0, problem: out.rejected[0]?.reason ?? out.rejected[0]?.code ?? 'The script could not be used.', tell: 'Tell the lecturer why, and ask for a clearer scan or the registration number.' };
+    return { added: added.length, scripts: added, tell: added.length === 1 ? `Saved. Registration number ${added[0].registrationNumber}, ${added[0].pages} page(s). Attach the next paper, or call makdive_next_scripts to start marking.` : `Saved ${added.length} scripts. Call makdive_next_scripts to start marking.` };
+  }
+
   /** A signed link where the lecturer drops a whole folder of scripts in the browser. */
   async function createUploadLink(userId: string, examId: string) {
     const e = await load(userId, examId); const url = deps.uploadLink?.(userId, e.id);
@@ -282,6 +298,6 @@ export function createExternalMarking(deps: ExternalDeps) {
       note: 'All marks are proposals until the lecturer confirms them in Makdive. Show the lecturer the liveScreen link so they can watch the marking as it happens.',
     };
   }
-  return { setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, scriptPage, finishMarking, markingNotes };
+  return { setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, scriptPage, finishMarking, markingNotes };
 }
 export type ExternalMarking = ReturnType<typeof createExternalMarking>;
