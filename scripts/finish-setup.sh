@@ -7,10 +7,13 @@ set -e
 DIR="${MAKDIVE_DIR:-/opt/makdive}"
 JSON="${1:-/root/google.json}"
 ENV_FILE="$DIR/.env"
-CALLBACK="${GOOGLE_CALLBACK:-https://makdive.bwenge.space/api/auth/google/callback}"
 
 [ -f "$JSON" ] || { echo "Missing $JSON. Copy the Google file there first (step 2)."; exit 1; }
 [ -f "$ENV_FILE" ] || { echo "Missing $ENV_FILE. Makdive is not set up in $DIR."; exit 1; }
+# Google returns to this server's own public address, taken from its settings.
+BASE=$(grep "^APP_BASE_URL=" "$ENV_FILE" | head -n 1 | cut -d= -f2- | sed 's#/*$##')
+[ -n "$BASE" ] || { echo "APP_BASE_URL is not set in $ENV_FILE."; exit 1; }
+CALLBACK="${GOOGLE_CALLBACK:-$BASE/api/auth/google/callback}"
 
 python3 - "$JSON" "$ENV_FILE" "$CALLBACK" <<'PY'
 import json, re, sys
@@ -52,4 +55,4 @@ sleep 3
 echo "Service: $(systemctl is-active makdive)"
 echo "Health:  $(curl -s http://127.0.0.1:3100/api/health)"
 echo "Sign-in: $(curl -s http://127.0.0.1:3100/api/auth/providers)"
-echo "Done. Open https://makdive.bwenge.space/login"
+echo "Done. Open $BASE/login"
