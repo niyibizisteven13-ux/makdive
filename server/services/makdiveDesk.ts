@@ -39,13 +39,27 @@ function sheet(seed: number, total: string, mood: 'good' | 'mixed' | 'weak', cls
 <ellipse cx="258" cy="36" rx="27" ry="16"/><text x="258" y="41.5" text-anchor="middle" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="${red}" stroke="none">${total}</text></g></svg></div>`;
 }
 
-/** One packed pile in front of the lecturer: many leaves with their edges showing, and two marked sheets on top. */
-const LEAVES = 22;
-function leaf(i: number): string {
-  const r = rng(300 + i); const depth = LEAVES - 1 - i; // 0 = the leaf just under the marked sheets
-  const dx = -depth * 1.55 + (r() - .5) * 3.2, dy = depth * 2.2 + (r() - .5) * 1.6, rot = (r() - .5) * 3.2;
-  const tone = 250 - Math.round(depth * 1.4 + r() * 7);
-  return `<i class="leaf" style="transform:translate(${f(dx)}px,${f(dy)}px) rotate(${f(rot)}deg);background:linear-gradient(135deg,rgb(${tone},${tone - 2},${tone - 9}),rgb(${tone - 26},${tone - 28},${tone - 40}));box-shadow:inset 0 -1px 0 rgba(60,50,30,.28),inset 1px 0 0 rgba(60,50,30,.2)"></i>`;
+/**
+ * Stacks of marked papers lying on a table in front of the lecturer: a tight cluster seen from a three-quarter angle. Each stack is many real
+ * leaves lifted a little apart in 3D, so its edges show as layered paper; the top sheet is marked in red pen. Pure CSS and SVG.
+ */
+type Stack = { id: string; leaves: number; w: number; x: number; y: number; rot: number; total: string; mood: 'good' | 'mixed' | 'weak'; seed: number; step: number };
+// Sizes in vw on the table plane. Packed together: they touch and overlap a little.
+const STACKS: Stack[] = [
+  { id: 'back', leaves: 11, w: 9.6, x: 25.5, y: 1.2, rot: 9, total: '3/5', mood: 'mixed', seed: 41, step: 1.9 },
+  { id: 'left', leaves: 15, w: 11.2, x: 3.4, y: 8.6, rot: -7, total: '2/5', mood: 'weak', seed: 23, step: 2.1 },
+  { id: 'main', leaves: 24, w: 13.4, x: 13.6, y: 6.4, rot: 2, total: '4/5', mood: 'good', seed: 52, step: 2.2 },
+  { id: 'front', leaves: 8, w: 8.8, x: 29.6, y: 12.4, rot: -12, total: '5/5', mood: 'good', seed: 67, step: 2 },
+];
+
+function stack(st: Stack): string {
+  const r = rng(st.seed * 7); const S = 1.5; const w = st.w * S, h = w * 4 / 3, x = st.x * S, y = st.y * S; let leaves = '';
+  for (let i = 0; i < st.leaves; i++) {
+    const tone = 252 - Math.round((st.leaves - i) * 0.9 + r() * 6);
+    leaves += `<i class="lf" style="transform:translateZ(${f(i * st.step)}px) translate(${f((r() - .5) * 5)}px,${f((r() - .5) * 5)}px) rotate(${f((r() - .5) * 2.6)}deg);background:rgb(${tone},${tone - 2},${tone - 9})"></i>`;
+  }
+  const top = sheet(st.seed, st.total, st.mood, 'top3d', `transform:translateZ(${f(st.leaves * st.step + 1)}px) rotate(${f((r() - .5) * 2)}deg)`, 'r');
+  return `<div class="st" style="left:${f(x)}vw;top:${f(y)}vw;width:${f(w)}vw;height:${f(h)}vw;transform:rotate(${st.rot}deg)"><b class="gr"></b>${leaves}${top}</div>`;
 }
 
 export const DESK_CSS = `
@@ -53,23 +67,21 @@ export const DESK_CSS = `
 @media(min-width:1180px){
 .desk{display:block;position:absolute;left:0;right:0;top:0;height:min(100%,max(780px,100vh));overflow:hidden;pointer-events:none;z-index:0}
 .desk svg.defs{position:absolute;width:0;height:0}
-.desk .pile{position:absolute;right:2.8vw;bottom:-1.5%;width:clamp(230px,25vw,390px);aspect-ratio:3/4;transform:rotate(-2.2deg);transform-origin:50% 100%;animation:pileIn 1.25s .15s cubic-bezier(.2,.7,.2,1) both;filter:drop-shadow(0 30px 34px rgba(0,0,0,.65)) drop-shadow(0 4px 6px rgba(0,0,0,.5))}
-.desk .pile .leaf{position:absolute;inset:0;border-radius:3px;display:block}
-.desk .pile .sheet{position:absolute;inset:0}
-.desk .pile .sheet svg{display:block;width:100%;height:100%}
-.desk .pile .sheet.under{transform:translate(-30px,-16px) rotate(-4deg)}
-.desk .pile .sheet.mid{transform:translate(16px,-9px) rotate(2.6deg)}
-.desk .pile .sheet.top{transform:rotate(.9deg);animation:pileSettle 9s ease-in-out infinite alternate}
+.desk .table{position:absolute;right:-12.5vw;bottom:-11vw;width:64vw;height:50vw;perspective:1700px;perspective-origin:55% -10%;animation:tableIn 1.3s .15s cubic-bezier(.2,.7,.2,1) both}
+.desk .plane{position:absolute;inset:0;transform-style:preserve-3d;transform:rotateX(58deg) rotateZ(-22deg)}
+.desk .st{position:absolute;transform-style:preserve-3d}
+.desk .st .lf{position:absolute;inset:0;display:block;border-radius:2px;box-shadow:0 0 0 .6px rgba(70,55,30,.35)}
+.desk .st .gr{position:absolute;inset:-7% -9% -9% -7%;border-radius:12px;background:rgba(0,0,0,.5);filter:blur(16px);transform:translateZ(-3px);display:block}
+.desk .st .sheet{position:absolute;inset:0}
+.desk .st .sheet svg{display:block;width:100%;height:100%;border-radius:2px}
 .desk .m{fill:none;stroke-dasharray:1;stroke-dashoffset:1;animation:deskInk 11s ease-in-out infinite}
 }
-@keyframes pileIn{from{opacity:0;transform:translateY(110px) rotate(3deg)}to{opacity:1;transform:rotate(-2.2deg)}}
-@keyframes pileSettle{from{transform:rotate(.9deg) translateY(0)}to{transform:rotate(.5deg) translateY(-4px)}}
+@keyframes tableIn{from{opacity:0;transform:translateY(80px)}to{opacity:1;transform:none}}
 @keyframes deskInk{0%,6%{stroke-dashoffset:1}18%,80%{stroke-dashoffset:0}92%,100%{stroke-dashoffset:-1}}
-@media(prefers-reduced-motion:reduce){.desk .pile,.desk .pile .sheet,.desk .m{animation:none!important}.desk .m{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:reduce){.desk .table,.desk .m{animation:none!important}.desk .m{stroke-dashoffset:0}}
 `;
 
 export function deskHtml(): string {
   const defs = `<svg class="defs" aria-hidden="true"><defs><linearGradient id="sh" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#8a7f60" stop-opacity=".16"/></linearGradient></defs></svg>`;
-  const leaves = Array.from({ length: LEAVES }, (_, i) => leaf(i)).join('');
-  return `<div class="desk" aria-hidden="true">${defs}<div class="pile">${leaves}${sheet(23, '2/5', 'weak', 'under', '', 'r')}${sheet(37, '3/5', 'mixed', 'mid', '', 'r')}${sheet(52, '4/5', 'good', 'top', '', 'r')}</div></div>`;
+  return `<div class="desk" aria-hidden="true">${defs}<div class="table"><div class="plane">${STACKS.map(stack).join('')}</div></div></div>`;
 }
