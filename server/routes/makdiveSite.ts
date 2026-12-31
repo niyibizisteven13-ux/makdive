@@ -3,7 +3,6 @@ import { MAKDIVE_ICON_SVG, MAKDIVE_PNG } from '../services/makdiveAssets.js';
 import { makdiveManifest } from '../services/makdiveShell.js';
 import { BACKDROP_CSS, backdropHtml } from '../../shared/markingBackdrop.js';
 import { LECTURER_SIZE, LECTURER_WEBP } from '../services/makdiveLecturer.js';
-import { DESK_CSS, deskHtml } from '../services/makdiveDesk.js';
 
 /**
  * The Makdive public site. It answers only on the hosts listed in MAKDIVE_SITE_HOSTS (default makdive.makdive.space,
@@ -92,18 +91,18 @@ footer .r{margin-left:auto;display:flex;gap:22px;flex-wrap:wrap}
 html{scrollbar-width:none;-ms-overflow-style:none}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none;width:0;height:0}
 .bgpic{display:none}
 @media(min-width:1024px){
-.bgpic{display:block;position:absolute;left:0;right:0;top:0;height:min(100%,max(780px,100vh));z-index:-1;overflow:hidden;background:#000;
--webkit-mask-image:linear-gradient(180deg,#000 0,#000 72%,transparent 100%);mask-image:linear-gradient(180deg,#000 0,#000 72%,transparent 100%);animation:bgIn 1.6s ease-out both}
-.bgpic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:72% 38%;transform-origin:70% 45%;animation:kb 28s ease-in-out infinite alternate;will-change:transform}
-.bgpic::after{content:"";position:absolute;inset:0;background:radial-gradient(95% 85% at 50% 42%,rgba(0,0,0,.72) 0,rgba(0,0,0,.5) 48%,rgba(0,0,0,.2) 100%),linear-gradient(0deg,rgba(0,0,0,.45),transparent 35%)}
+.bgpic{display:block;position:absolute;left:0;right:0;top:0;height:calc(100vw * .4516);z-index:-1;overflow:hidden;background:#000;
+-webkit-mask-image:linear-gradient(180deg,#000 0,#000 58%,transparent 100%);mask-image:linear-gradient(180deg,#000 0,#000 58%,transparent 100%);animation:bgIn 1.6s ease-out both}
+.bgpic img{position:absolute;left:0;top:0;width:100%;height:auto;max-width:none;transform-origin:50% 55%;animation:kb 30s ease-in-out infinite alternate;will-change:transform}
+.bgpic::after{content:"";position:absolute;inset:0;background:radial-gradient(40% 52% at 50% 40%,rgba(0,0,0,.8) 0,rgba(0,0,0,.55) 60%,rgba(0,0,0,0) 100%),linear-gradient(180deg,rgba(0,0,0,.34),transparent 24%)}
 .bgpic .glow{position:absolute;right:-4%;top:-8%;width:42%;height:44%;background:radial-gradient(closest-side,rgba(255,196,120,.5),rgba(255,170,80,.14) 55%,transparent 75%);mix-blend-mode:screen;z-index:1;pointer-events:none;animation:lamp 6s ease-in-out infinite alternate}
 .hero .mkb{background:transparent}
 .hero .lead,.hero .link,.hero .pill{text-shadow:0 1px 20px rgba(0,0,0,.65)}
-.bgcap{display:block;position:absolute;right:24px;top:calc(min(100%,max(780px,100vh)) - 40px);z-index:1;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.55)}
+.bgcap{display:block;position:absolute;right:24px;top:calc(100vw * .4516 - 34px);z-index:1;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.55)}
 }
 .bgcap{display:none}
 @keyframes bgIn{from{opacity:0}to{opacity:1}}
-@keyframes kb{from{transform:scale(1.03) translate3d(0,0,0)}to{transform:scale(1.14) translate3d(-2%,-1.2%,0)}}
+@keyframes kb{from{transform:scale(1) translate3d(0,0,0)}to{transform:scale(1.06) translate3d(-1%,-.6%,0)}}
 @keyframes lamp{from{opacity:.5}to{opacity:1}}
 @media(prefers-reduced-motion:reduce){.bgpic,.bgpic img,.bgpic .glow{animation:none!important}}
 `;
@@ -115,12 +114,12 @@ const page = () => `<!doctype html>
 <meta name="theme-color" content="#000000">
 <meta property="og:title" content="Makdive"><meta property="og:description" content="Marking, made visible."><meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,${ICON}">
-<style>${CSS}${BACKDROP_CSS}${DESK_CSS}</style></head><body>
+<style>${CSS}${BACKDROP_CSS}</style></head><body>
 <nav><div class="wrap"><a class="brand" href="/">${M(22)}makdive</a>
 <a class="l hide" href="#how">How it works</a><a class="l hide" href="#ai">Your AI</a><a class="l hide" href="#control">Control</a>
 <div class="r"><a class="l hide" href="/login">Log in</a><a class="btn sm" href="/signup">Get started</a></div></div></nav>
 
-<header class="hero"><div class="bgpic" aria-hidden="true"><img src="/lecturer.webp" width="${LECTURER_SIZE.width}" height="${LECTURER_SIZE.height}" alt="" fetchpriority="high" decoding="async"><span class="glow"></span></div><span class="bgcap">Illustrative reconstruction</span>${deskHtml()}${backdropHtml()}<div class="wrap">
+<header class="hero"><div class="bgpic" aria-hidden="true"><img src="/lecturer.webp" width="${LECTURER_SIZE.width}" height="${LECTURER_SIZE.height}" alt="" fetchpriority="high" decoding="async"><span class="glow"></span></div><span class="bgcap">Illustrative reconstruction</span>${backdropHtml()}<div class="wrap">
 <div class="pill">Early access</div>
 <h1>Marking,<br>made visible.</h1>
 <p class="lead">Marked papers that look marked.<br>You approve.</p>

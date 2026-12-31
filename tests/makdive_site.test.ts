@@ -84,13 +84,3 @@ test('the home page background picture is served, labelled as an illustration, a
   assert.match(html, /Illustrative reconstruction/); assert.match(html, /@media\(min-width:1024px\)\{\s*\.bgpic\{display:block/); assert.match(html, /\.bgpic\{display:none\}/);
   assert.match(html, /scrollbar-width:none/);
 });
-
-test('the desk: packed stacks of marked papers on a table in front of the lecturer (many leaves, four marked top sheets), laptop only, no image or script, deterministic', async () => {
-  const { deskHtml, DESK_CSS } = await import('../server/services/makdiveDesk.ts');
-  assert.equal(deskHtml(), deskHtml(), 'the same every time');
-  const html = await (await get('/', 'makdive.com')).text();
-  assert.equal((html.match(/class="sheet /g) ?? []).length, 4); assert.equal((html.match(/class="st"/g) ?? []).length + (html.match(/<div class="st" /g) ?? []).length > 0 ? 4 : 0, 4); assert.ok((html.match(/class="lf"/g) ?? []).length >= 50, 'many leaves'); assert.equal((html.match(/class="table"/g) ?? []).length, 1, 'one table, the stacks packed together'); assert.match(html, /class="desk" aria-hidden="true"/);
-  assert.doesNotMatch(deskHtml(), /<img|<script|href=|src=/i); assert.equal((html.match(/<img/gi) ?? []).length, 1, 'still only the lecturer picture');
-  assert.match(DESK_CSS, /\.desk\{display:none\}/); assert.match(DESK_CSS, /@media\(min-width:1180px\)/); assert.match(DESK_CSS, /prefers-reduced-motion/);
-  assert.ok(!/\d{4,}\s*\/\s*\d/.test(deskHtml()), 'no real-looking results: only small illustrative totals');
-});
