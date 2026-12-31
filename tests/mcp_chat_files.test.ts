@@ -59,7 +59,7 @@ async function setup(...consents: boolean[]) {
 }
 const run = (ext: any, args: unknown, fetchFile: any, userId = U) => createMcpHandler(examTools(ext, { fetchFile }), { name: 't', version: '1' })({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'makdive_add_script_files', arguments: args } }, { userId, scopes: new Set(['exams:mark']) }).then((r: any) => { const t = r.body.result?.content?.[0]?.text ?? ''; return { text: t as string, error: !!r.body.result?.isError || !!r.body.error }; });
 const fetched = async (ref: any) => ({ name: ref.file_name ?? 'REG055.pdf', mime: 'application/pdf', data: PDF });
-const F = (n: string) => ({ download_url: `https://files.oaiusercontent.com/${n}`, file_name: n });
+const F = (n: string) => ({ download_url: `https://files.oaiusercontent.com/${n}`, file_id: `file_${n}`, file_name: n });
 
 test('the tool tells ChatGPT the inputs are files and to use it at once, and the server says so in its standing instructions', async () => {
   const handler = createMcpHandler(examTools({} as any), { name: 't', version: '1' });
@@ -102,4 +102,16 @@ test('an exam that is not switched on refuses papers even when named, and anothe
   const j = JSON.parse(named.text.startsWith('{') ? named.text : '{}'); assert.ok(named.error || (j.results ?? []).every((r: any) => r.problem), named.text); assert.equal(off.seen.length, 0);
   const on = await setup(true);
   const other = await run(on.ext, { examId: on.id, files: [F('a.pdf')] }, fetched, 'someone-else'); assert.ok(other.error || /problem|No such/.test(other.text)); assert.equal(on.seen.length, 0);
+});
+
+test('the file input follows OpenAI\u2019s documented file-parameter schema exactly (so the Scan Tools step and ChatGPT accept it)', async () => {
+  const handler = createMcpHandler(examTools({} as any), { name: 't', version: '1' });
+  const list: any = await handler({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { userId: U, scopes: new Set(['exams:mark']) });
+  const tool = list.body.result.tools.find((t: any) => t.name === 'makdive_add_script_files');
+  assert.deepEqual(tool._meta['openai/fileParams'], ['files']);
+  const item = tool.inputSchema.properties.files.items;
+  assert.deepEqual(Object.keys(item.properties).sort(), ['download_url', 'file_id', 'file_name', 'mime_type']);
+  assert.ok(Object.values(item.properties).every((p: any) => p.type === 'string'));
+  assert.deepEqual([...item.required].sort(), ['download_url', 'file_id'], 'both download_url and file_id are required; mime_type and file_name are optional');
+  assert.equal(item.additionalProperties, false);
 });
