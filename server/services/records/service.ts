@@ -1,3 +1,5 @@
+import sharp from 'sharp';
+import { renderPdfPages } from '../ai/files/pdfPages.js';
 import { createHash } from 'node:crypto';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import type { OwnedRecord, OwnedRecordStore } from '../storage/ownedRecordStore.js';
@@ -176,6 +178,29 @@ export function createRecords(deps: RecordsDeps) {
     return { data: f.data, mime: f.meta.mime, filename: `${safe}.${f.meta.mime === 'application/pdf' ? 'pdf' : (f.meta.mime.split('/')[1] || 'bin')}` };
   }
 
+  /** The stored paper as page pictures, so any phone or laptop can show it (embedded PDFs often do not show on phones). */
+  const pageCache = new Map<string, Buffer>();
+  async function pageImage(userId: string, reg: string, entryId: string, which: 'original' | 'marked', page: number) {
+    const f = await paper(userId, reg, entryId, which);
+    const key = `${userId}:${reg}:${entryId}:${which}:${page}:${f.data.length}`;
+    const hit = pageCache.get(key); if (hit) return { data: hit, count: undefined as number | undefined };
+    let jpg: Buffer; let count = 1;
+    if (f.mime === 'application/pdf') {
+      const r = await renderPdfPages(f.data, { pages: [page], maxPages: 1, maxSide: 1800 });
+      count = r.total; if (!r.pages[0]) throw new RecordsError('NOT_FOUND', `Page ${page} does not exist.`, 404); jpg = r.pages[0];
+    } else {
+      if (page !== 1) throw new RecordsError('NOT_FOUND', `Page ${page} does not exist.`, 404);
+      jpg = await sharp(f.data, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width: 1800, height: 1800, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+    }
+    pageCache.set(key, jpg); if (pageCache.size > 40) pageCache.delete(pageCache.keys().next().value!);
+    return { data: jpg, count };
+  }
+  async function pageCountOf(userId: string, reg: string, entryId: string, which: 'original' | 'marked') {
+    const f = await paper(userId, reg, entryId, which);
+    if (f.mime !== 'application/pdf') return 1;
+    return (await renderPdfPages(f.data, { pages: [1], maxPages: 1, maxSide: 200 })).total;
+  }
+
   async function removeEntryFiles(userId: string, e: RecordEntry) { await dropFile(userId, e.files.originalId); await dropFile(userId, e.files.markedId); }
 
   async function deleteStudent(userId: string, reg: string) {
@@ -268,6 +293,6 @@ export function createRecords(deps: RecordsDeps) {
     return Buffer.from(await doc.save());
   }
 
-  return { syncExam, search, student, setName, paper, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf };
+  return { syncExam, search, student, setName, paper, pageImage, pageCountOf, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf };
 }
 export type Records = ReturnType<typeof createRecords>;

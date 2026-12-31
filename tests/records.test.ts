@@ -125,3 +125,15 @@ test('deleting an entry or a student removes the record and its stored papers', 
   await assert.rejects(records.student(A, 'REG001'), /No record/);
   assert.equal(await records.deleteStudent(A, 'REG002'), true); assert.equal(await records.deleteStudent(A, 'REG002'), false);
 });
+
+test('both papers can be read as page pictures, for any phone or laptop', async () => {
+  const { records, examId } = await setup(); await records.syncExam(A, examId);
+  const entryId = (await records.student(A, 'REG001')).entries[0].entryId;
+  assert.equal(await records.pageCountOf(A, 'REG001', entryId, 'original'), 1); assert.equal(await records.pageCountOf(A, 'REG001', entryId, 'marked'), 2);
+  for (const [which, n] of [['original', 1], ['marked', 1], ['marked', 2]] as const) {
+    const img = await records.pageImage(A, 'REG001', entryId, which, n);
+    assert.equal(img.data[0], 0xff); assert.equal(img.data[1], 0xd8, `${which} page ${n} is a JPEG`);
+  }
+  await assert.rejects(records.pageImage(A, 'REG001', entryId, 'original', 2), /does not exist/);
+  await assert.rejects(records.pageImage(B, 'REG001', entryId, 'original', 1), /not stored|No record|not ready/, 'another lecturer cannot read it');
+});

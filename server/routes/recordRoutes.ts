@@ -35,6 +35,14 @@ const send = (res: Response, f: { data: Buffer; mime: string; filename: string }
 recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked)', run(async (req, res) => {
   send(res, await records.paper(userIdOf(req), reg(req), String(req.params.entryId).slice(0, 120), req.params.which as 'original' | 'marked'), req.query.download === '1');
 }));
+recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked)/pages', run(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store'); res.json({ pages: await records.pageCountOf(userIdOf(req), reg(req), String(req.params.entryId).slice(0, 120), req.params.which as 'original' | 'marked') });
+}));
+recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked)/pages/:n', run(async (req, res) => {
+  const n = Math.max(1, Math.min(200, parseInt(String(req.params.n), 10) || 1));
+  const img = await records.pageImage(userIdOf(req), reg(req), String(req.params.entryId).slice(0, 120), req.params.which as 'original' | 'marked', n);
+  res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' }); res.send(img.data);
+}));
 recordsRouter.get('/students/:reg/results.pdf', run(async (req, res) => { send(res, { data: await records.studentPdf(userIdOf(req), reg(req)), mime: 'application/pdf', filename: `${reg(req)}-results.pdf` }, req.query.download === '1'); }));
 
 recordsRouter.get('/exams', run(async (req, res) => { res.json({ exams: await records.examsWithRecords(userIdOf(req)) }); }));

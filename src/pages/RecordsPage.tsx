@@ -36,6 +36,8 @@ const CSS = `
 .rc-cols{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
 .rc-col h3{margin:0 0 8px;font-size:14px;color:var(--mute);font-weight:600}
 .rc-frame{width:100%;height:70vh;min-height:420px;border:1px solid var(--line);border-radius:14px;background:#fff;object-fit:contain}
+.rc-pages{display:grid;gap:12px;max-height:80vh;overflow-y:auto;padding:2px;border-radius:14px}
+.rc-pg{width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:12px;background:#fff}
 .rc-note{padding:28px 16px;border:1px dashed var(--line);border-radius:14px;color:var(--mute);text-align:center;font-size:14px}
 .rc-pass{font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px}
 .rc-pass.y{background:color-mix(in srgb,var(--green) 15%,transparent);color:var(--green)}.rc-pass.n{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
@@ -57,18 +59,25 @@ async function save(path: string, name: string) {
   const f = await blobUrl(path); const a = document.createElement('a'); a.href = f.url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(f.url), 4000);
 }
 
+/** One side of the comparison: every page of the paper as a picture, so it shows on any phone or laptop. */
 function Paper({ title, path, off, empty }: { title: string; path: string | null; off?: boolean; empty: string }) {
-  const [f, setF] = useState<{ url: string; type: string } | null>(null); const [err, setErr] = useState('');
+  const [urls, setUrls] = useState<string[] | null>(null); const [err, setErr] = useState('');
   useEffect(() => {
-    if (!path) return; let live = true; let made: string | null = null;
-    blobUrl(path).then((x) => { made = x.url; if (live) setF(x); else URL.revokeObjectURL(x.url); }).catch((e) => live && setErr(e.message));
-    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+    if (!path) return; let live = true; const made: string[] = [];
+    (async () => {
+      const r = await authFetch(`${path}/pages`); const j = await r.json().catch(() => ({})) as { pages?: number; error?: string };
+      if (!r.ok || !j.pages) throw new Error(j.error || 'This paper is not available.');
+      const n = Math.min(j.pages, 40); const out: string[] = [];
+      for (let i = 1; i <= n; i++) { const x = await blobUrl(`${path}/pages/${i}`); made.push(x.url); out.push(x.url); if (!live) return; if (i === 1 || i === n) setUrls([...out]); }
+      if (live) setUrls(out);
+    })().catch((e) => live && setErr(e.message));
+    return () => { live = false; made.forEach((u) => URL.revokeObjectURL(u)); };
   }, [path]);
   return (
     <div className={`rc-col ${off ? 'off' : ''}`}>
-      <h3>{title}</h3>
-      {!path ? <div className="rc-note">{empty}</div> : err ? <div className="rc-note" role="alert">{err}</div> : !f ? <div className="dz-skel" style={{ height: 320 }} /> :
-        f.type.startsWith('image/') ? <img className="rc-frame" src={f.url} alt={title} /> : <iframe className="rc-frame" src={f.url} title={title} />}
+      <h3>{title}{urls && urls.length > 1 ? ` · ${urls.length} pages` : ''}</h3>
+      {!path ? <div className="rc-note">{empty}</div> : err ? <div className="rc-note" role="alert">{err}</div> : !urls ? <div className="dz-skel" style={{ height: 320 }} /> :
+        <div className="rc-pages">{urls.map((u, i) => <img key={i} className="rc-pg" src={u} alt={`${title}, page ${i + 1}`} loading="lazy" />)}</div>}
     </div>
   );
 }
