@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { MAKDIVE_ICON_SVG, MAKDIVE_PNG } from '../services/makdiveAssets.js';
 import { makdiveManifest } from '../services/makdiveShell.js';
+import { BACKDROP_CSS, backdropHtml } from '../../shared/markingBackdrop.js';
 
 /**
  * The Makdive public site. It answers only on the hosts listed in MAKDIVE_SITE_HOSTS (default makdive.makdive.space,
@@ -26,17 +27,22 @@ const CSS = `
 body{margin:0;background:var(--bg);color:var(--ink);font:19px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Inter","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 a{color:inherit}
 .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
-nav{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 78%,transparent);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px)}
+nav{position:sticky;top:0;z-index:5;background:rgba(0,0,0,.94);color:#f5f5f7;backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px)}
 nav .wrap{display:flex;align-items:center;gap:28px;height:52px}
 .brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:18px;letter-spacing:-.03em;text-decoration:none}
-nav a.l{font-size:13px;color:var(--mute);text-decoration:none}nav a.l:hover{color:var(--ink)}
+nav a.l{font-size:13px;color:#a1a1a6;text-decoration:none}nav a.l:hover{color:#fff}
+nav .btn{background:#fff;color:#000}
 nav .r{margin-left:auto;display:flex;align-items:center;gap:20px}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 28px;border-radius:999px;background:var(--ink);color:var(--bg);font-weight:500;font-size:17px;text-decoration:none;transition:opacity .2s}
 .btn:hover{opacity:.85}
 .btn.sm{min-height:30px;padding:0 14px;font-size:13px}
 .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .link{color:var(--green);text-decoration:none;font-size:19px}.link:hover{text-decoration:underline}
-.hero{padding:96px 0 0;text-align:center;overflow:hidden}
+.hero{position:relative;isolation:isolate;padding:96px 0 0;text-align:center;overflow:hidden;background:#000;color:#f5f5f7}
+.hero .mkb{position:absolute}.hero .mkb-sheet{opacity:.62}
+.hero .wrap,.hero .stage{position:relative;z-index:1}
+.hero h1{color:#fff}.hero .lead{color:#a1a1a6}
+.hero .btn{background:#fff;color:#000}.hero .btn:hover{opacity:.88}
 .pill{display:inline-block;font-size:13px;font-weight:600;color:var(--green);margin-bottom:18px;letter-spacing:.01em}
 h1{font-size:clamp(46px,9.5vw,104px);line-height:1;letter-spacing:-.055em;margin:0 auto 20px;font-weight:700}
 .lead{font-size:clamp(21px,3vw,30px);line-height:1.2;color:var(--mute);margin:0 auto 34px;letter-spacing:-.02em;font-weight:500}
@@ -88,12 +94,12 @@ const page = () => `<!doctype html>
 <meta name="theme-color" content="#000000">
 <meta property="og:title" content="Makdive"><meta property="og:description" content="Marking, made visible."><meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,${ICON}">
-<style>${CSS}</style></head><body>
+<style>${CSS}${BACKDROP_CSS}</style></head><body>
 <nav><div class="wrap"><a class="brand" href="/">${M(22)}makdive</a>
 <a class="l hide" href="#how">How it works</a><a class="l hide" href="#ai">Your AI</a><a class="l hide" href="#control">Control</a>
 <div class="r"><a class="l hide" href="/login">Log in</a><a class="btn sm" href="/signup">Get started</a></div></div></nav>
 
-<header class="hero"><div class="wrap">
+<header class="hero">${backdropHtml()}<div class="wrap">
 <div class="pill">Early access</div>
 <h1>Marking,<br>made visible.</h1>
 <p class="lead">Marked papers that look marked.<br>You approve.</p>

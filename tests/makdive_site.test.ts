@@ -66,3 +66,13 @@ test('the app shell on a Makdive host carries Makdive in the head', async () => 
   const out = renderMakdiveShell('<!doctype html><html><head><title>Another product | AI Tools</title><meta name="description" content="Another product tools"><meta property="og:title" content="Another product"><link rel="canonical" href="https://makdive.space/"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons-192.png"><meta name="theme-color" content="#060B12"><script type="application/ld+json">{"name":"Another product"}</script></head><body><div id="root"></div></body></html>', 'https://makdive.com');
   assert.match(out, /<title>Makdive/); assert.doesNotMatch(out, new RegExp(['bwe', 'nge'].join(''), 'i'), 'the shell carries no other product name'); assert.match(out, /theme-color" content="#000000"/); assert.match(out, /<div id="root"><\/div>/);
 });
+
+test('the home page and the sign-in screen use one shared marking backdrop, with no script or image', async () => {
+  const { backdropHtml, BACKDROP_CSS, BACKDROP_ROWS } = await import('../shared/markingBackdrop.ts');
+  const html = await (await get('/', 'makdive.com')).text();
+  assert.ok(html.includes(backdropHtml()), 'the home page contains the shared markup');
+  assert.ok(html.includes(BACKDROP_CSS.slice(0, 80)), 'and its styles');
+  assert.equal((html.match(/class="mkb-row"/g) ?? []).length, BACKDROP_ROWS);
+  assert.doesNotMatch(html, /<script|<img|<video/i);
+  assert.match(BACKDROP_CSS, /prefers-reduced-motion/);
+});
