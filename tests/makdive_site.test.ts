@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
+import { createMakdiveSiteRouter, makdiveHosts } from '../server/routes/makdiveSite.ts';
+
+import http from 'node:http';
+// fetch will not let a caller choose the Host header, so use http directly.
+async function get(path: string, host: string, method = 'GET') {
+  const app = express(); app.use(createMakdiveSiteRouter()); app.use((_q, r) => r.status(204).end());
+  const server = app.listen(0);
+  try {
+    return await new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: () => Promise<string> }>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, path, method, headers: { host } }, (res) => {
+        let body = ''; res.setEncoding('utf8'); res.on('data', (c) => (body += c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: async () => body }));
+      });
+      req.on('error', reject); req.end();
+    });
+  } finally { server.close(); }
+}
+
+test('the Makdive page is served on its own hosts and nowhere else', async () => {
+  for (const h of ['makdive.com', 'makdive.com', 'www.makdive.com']) {
+    const r = await get('/', h); assert.equal(r.status, 200, h);
+    const html = await r.text(); assert.match(html, /Marking,<br>made visible/); assert.match(String(r.headers['content-type'] ?? ''), /text\/html/);
+  }
+});
+test('the page has no script and makes no claim with a number', async () => {
+  const html = await (await get('/', 'makdive.com')).text();
+  assert.doesNotMatch(html, /<script/i);
+  const words = html.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' ');
+  assert.doesNotMatch(words, /\d+\s?%|accura|\d+x faster|trusted by|customers|\d{2,} (lecturers|universities|papers)/i);
+  assert.doesNotMatch(html.replace(/<style>[\s\S]*?<\/style>/, ''), new RegExp(['bwe', 'nge'].join(''), 'i'));
+});
+test('other paths and methods fall through to the app', async () => {
+  assert.equal((await get('/api/exams', 'makdive.com')).status, 204);
+  assert.equal((await get('/', 'makdive.com', 'POST')).status, 204);
+});
+test('hosts can be set from the environment', () => {
+  assert.deepEqual([...makdiveHosts(' A.example , b.example ,')!], ['a.example', 'b.example']);
+  assert.equal(makdiveHosts(''), null, 'not set: every host');
+});
+
+test('Log in and Get started go to the Makdive sign-in, not the Makdive home page', async () => {
+  const html = await (await get('/', 'makdive.com')).text();
+  assert.match(html, /href="\/login"/); assert.match(html, /href="\/signup"/);
+  assert.doesNotMatch(html, /href="https:\/\/makdive\.space"[^>]*>(Log in|Get started)/);
+});
+
+test('Makdive has its own privacy and terms, its own icon and manifest, and links nowhere else', async () => {
+  for (const [path, word] of [['/privacy', /30 days/], ['/terms', /proposals/]] as const) {
+    const r = await get(path, 'makdive.com'); assert.equal(r.status, 200, path);
+    const html = await r.text(); assert.match(html, word); assert.doesNotMatch(html, /<script/i);
+  }
+  const icon = await get('/favicon.svg', 'makdive.com'); assert.equal(icon.status, 200); assert.match(String(icon.headers['content-type']), /svg/);
+  for (const sz of [180, 192, 512]) assert.equal((await get(`/icons-${sz}.png`, 'makdive.com')).status, 200, String(sz));
+  const m = JSON.parse(await (await get('/manifest.webmanifest', 'makdive.com')).text()); assert.equal(m.name, 'Makdive'); assert.equal(m.start_url, '/dashboard');
+  for (const path of ['/', '/privacy', '/terms']) {
+    const html = await (await get(path, 'makdive.com')).text();
+    assert.doesNotMatch(html.replace(/<style>[\s\S]*?<\/style>/, ''), new RegExp(['bwe', 'nge'].join(''), 'i'), `${path} must not mention or link another product`);
+  }
+});
+test('the app shell on a Makdive host carries Makdive in the head', async () => {
+  const { renderMakdiveShell } = await import('../server/services/makdiveShell.ts');
+  const out = renderMakdiveShell('<!doctype html><html><head><title>Another product | AI Tools</title><meta name="description" content="Another product tools"><meta property="og:title" content="Another product"><link rel="canonical" href="https://makdive.space/"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons-192.png"><meta name="theme-color" content="#060B12"><script type="application/ld+json">{"name":"Another product"}</script></head><body><div id="root"></div></body></html>', 'https://makdive.com');
+  assert.match(out, /<title>Makdive/); assert.doesNotMatch(out, new RegExp(['bwe', 'nge'].join(''), 'i'), 'the shell carries no other product name'); assert.match(out, /theme-color" content="#000000"/); assert.match(out, /<div id="root"><\/div>/);
+});

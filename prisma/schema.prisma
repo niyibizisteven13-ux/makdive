@@ -1,0 +1,150 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  name          String
+  passwordHash  String
+  avatarUrl     String?
+  role          String    @default("INSTRUCTOR")
+  institutionId String?
+  emailVerifiedAt DateTime?
+  lastLoginAt   DateTime?
+  disabledAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  settings         UserSettings?
+  refreshSessions  RefreshSession[]
+  identities       Identity[]
+}
+
+model UserSettings {
+  id                 String   @id @default(uuid())
+  userId             String   @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  defaultStrictness  String   @default("STANDARD")
+  autoSummarize      Boolean  @default(true)
+  preferredLanguage  String   @default("en")
+  theme              String   @default("dark")
+  /// Settings → Appearance (mode, colour, background), JSON.
+  appearance         String?
+  longTermMemory     Boolean  @default(false)
+  agentTone          String   @default("PROFESSIONAL")
+  customInstructions String?
+  updatedAt          DateTime @updatedAt
+}
+
+model RefreshSession {
+  id                String    @id @default(uuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  familyId          String
+  tokenHash         String    @unique
+  userAgent         String?
+  ip                String?
+  createdAt         DateTime  @default(now())
+  lastUsedAt        DateTime  @default(now())
+  expiresAt         DateTime
+  absoluteExpiresAt DateTime
+  revokedAt         DateTime?
+  replacedById      String?
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+model EmailCode {
+  id          String    @id @default(uuid())
+  email       String
+  codeHash    Bytes     // BYTEA
+  expiresAt   DateTime
+  attempts    Int       @default(0)
+  consumedAt  DateTime?
+  ipHash      Bytes?    // BYTEA
+  createdAt   DateTime  @default(now())
+
+  @@index([email, createdAt(sort: Desc)])
+}
+
+model Identity {
+  id             String   @id @default(uuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider       String   // 'google' | 'email'
+  providerUserId String   // Google 'sub' or normalized email
+  createdAt      DateTime @default(now())
+
+  @@unique([provider, providerUserId])
+  @@index([userId])
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  actorId      String
+  action       String
+  resourceType String
+  resourceId   String?
+  details      String? // JSON string
+  createdAt    DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+}
+
+model AppSetting {
+  key       String   @id
+  value     Json
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}
+
+model McpOAuthClient {
+  id           String   @id
+  name         String
+  redirectUris String[]
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model McpOAuthRequest {
+  id            String    @id
+  clientId      String
+  redirectUri   String
+  state         String?
+  codeChallenge String
+  scope         String
+  resource      String?
+  expiresAt     DateTime
+  userId        String?
+  codeHash      String?   @unique
+  codeExpiresAt DateTime?
+  usedAt        DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([expiresAt])
+}
+
+model McpOAuthToken {
+  id               String    @id
+  userId           String
+  clientId         String
+  accessHash       String    @unique
+  refreshHash      String    @unique
+  scope            String
+  accessExpiresAt  DateTime
+  refreshExpiresAt DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime?
+
+  @@index([userId, revokedAt])
+}

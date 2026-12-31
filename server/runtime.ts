@@ -1,0 +1,85 @@
+/**
+ * Makdive's services, wired together: handwriting recognition, the examination service, marking with the lecturer's own AI
+ * (Claude or ChatGPT through the connector) and notebooks. Every store is a folder on disk, owner-scoped, with its own retention.
+ */
+import path from 'node:path';
+import { FileJobQueue } from './services/ai/jobs/fileJobQueue.js';
+import { fileJobQueue, fileStore, markingTarget, readingTarget, userAgentTarget, userChatAvailable } from './ai.js';
+import { OwnedRecordStore } from './services/storage/ownedRecordStore.js';
+import { createDocumentService, type DocumentRecord } from './services/documents/service.js';
+import { tesseractOcr } from './services/documents/ocr.js';
+import { createExamService } from './services/exams/service.js';
+import type { ExamRecord } from './services/exams/types.js';
+import { markingLimits } from './services/exams/limits.js';
+import { createExternalMarking } from './services/exams/external.js';
+import { createNotebooks, type NotebookRecord } from './services/notebooks/service.js';
+import { signUploadLink } from './services/exams/uploadLink.js';
+import { getFileUrlSecret } from './auth/secrets.js';
+import { isPrimary } from './utils/cluster.js';
+import logger from './utils/logger.js';
+
+const num = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : d);
+const dir = (env: string | undefined, fallback: string) => path.resolve(env ?? fallback);
+const forbiddenStrings = [process.cwd(), dir(process.env.FILE_STORE_DIR, './data/generated'), dir(process.env.JOBS_DIR, './data/jobs'), dir(process.env.DOCUMENTS_DIR, './data/documents'), dir(process.env.EXAMS_DIR, './data/exams')];
+
+const visionTarget = () => (userChatAvailable() ? readingTarget() : null);
+
+export const documentStore = new OwnedRecordStore<DocumentRecord>(process.env.DOCUMENTS_DIR ?? './data/documents');
+export const documentService = createDocumentService({
+  fileStore, queue: fileJobQueue, store: documentStore, forbiddenStrings,
+  vision: async () => visionTarget(),
+  agent: (userId) => userAgentTarget(userId, ''),
+  ocr: process.env.DOC_OCR_CROSSCHECK === 'false' ? undefined : tesseractOcr,
+  maxPages: num(process.env.DOC_MAX_PAGES, 40),
+});
+
+/** Exams and everything in them are deleted 30 days after the last change (stated on the privacy page). */
+const EXAM_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const examStore = new OwnedRecordStore<ExamRecord>(process.env.EXAMS_DIR ?? './data/exams', EXAM_RETENTION_MS);
+
+export const examService = createExamService({
+  fileStore, queue: fileJobQueue, store: examStore, documents: documentService, forbiddenStrings,
+  agent: () => ({ ...markingTarget(), supportsVision: userChatAvailable() }),
+  visionAvailable: () => visionTarget() !== null,
+  disableScanGrading: true,
+  maxPages: markingLimits.maxPagesPerPaper,
+  maxCandidates: markingLimits.maxCandidates,
+  maxBatchPages: markingLimits.maxBatchPages,
+  visualEvidence: visionTarget() !== null,
+  candidateConcurrency: num(process.env.EXAM_CANDIDATE_CONCURRENCY, 6),
+  segmentBudgetMs: num(process.env.EXAM_SEGMENT_BUDGET_MS, 8 * 60 * 1000),
+});
+
+/** Notebooks: a person's sources, passages and cited notes (kept five years after the last change). */
+export const notebookStore = new OwnedRecordStore<NotebookRecord>(process.env.NOTEBOOKS_DIR ?? './data/notebooks', 5 * 365 * 24 * 60 * 60 * 1000);
+export const notebooks = createNotebooks({ store: notebookStore });
+
+const publicUrl = () => (process.env.APP_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+/** Marking by the lecturer's own Claude or ChatGPT through the connector (consent per exam, proposals only). */
+export const externalMarking = createExternalMarking({
+  store: examStore, documents: documentService,
+  pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),
+  requestExport: async (u, e) => { const r = await examService.requestExport(u, e); return { fresh: r.fresh }; },
+  reviewUrl: (e) => `${publicUrl()}/exams/${encodeURIComponent(e)}`,
+  liveLink: (u, e) => { try { return `${publicUrl()}/live/${signUploadLink(u, e, getFileUrlSecret(), Date.now(), undefined, 'live')}`; } catch { return null; } },
+  uploadLink: (u, e) => { try { return `${publicUrl()}/u/${signUploadLink(u, e, getFileUrlSecret())}`; } catch { return null; } },
+});
+
+let started = false;
+/** Recovers saved jobs and clears expired jobs, files, documents and exams every hour (the primary server only, for the shared folders). */
+export async function startRuntime(): Promise<void> {
+  if (started) return;
+  started = true;
+  await fileJobQueue.init();
+  const shared = isPrimary();
+  const sweep = async () => {
+    try {
+      const none = async () => 0 as number;
+      const [jobs, files, documents, exams] = await Promise.all([fileJobQueue.purgeExpired(), shared ? fileStore.purgeExpired() : none(), shared ? documentStore.purgeExpired() : none(), shared ? examStore.purgeExpired() : none()]);
+      if (jobs.length || files || documents || exams) logger.info('[cleanup] expired items removed', { jobs: jobs.length, files, documents, exams });
+    } catch (err) { logger.warn('[cleanup] sweep failed', { errorType: (err as Error)?.name }); }
+  };
+  void sweep();
+  setInterval(() => void sweep(), 60 * 60 * 1000).unref();
+}
+export type { FileJobQueue };
