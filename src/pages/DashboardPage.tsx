@@ -17,6 +17,8 @@ type Stats = {
 };
 type NbRow = { id: string; title: string; sources: number; updatedAt: string };
 
+type Paper = { registrationNumber: string; entryId: string; examTitle: string; course: string | null; uploadedAt: string; status: 'received' | 'marked'; approval: 'pending' | 'approved'; published: boolean; total: number; maxTotal: number; percent: number; grade: string; hasOriginal: boolean; hasMarked: boolean };
+const paperState = (p: Paper) => p.published ? { t: 'Released', c: 'g' } : p.status === 'received' ? { t: 'Received', c: 'n' } : p.approval === 'approved' ? { t: 'Approved', c: 'g' } : { t: 'AI-marked', c: 'a' };
 const ago = (iso: string) => {
   const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
   return m < 1 ? 'now' : m < 60 ? `${m} min` : m < 1440 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
@@ -38,6 +40,7 @@ function Ring({ done, total }: { done: number; total: number }) {
 export default function DashboardPage({ user }: { user?: User | null }) {
   const [exams, setExams] = useState<ExamRow[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [papers, setPapers] = useState<Paper[] | null>(null);
   const [nbs, setNbs] = useState<NbRow[] | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats | null | 'loading'>(null);
@@ -45,6 +48,7 @@ export default function DashboardPage({ user }: { user?: User | null }) {
   const load = useCallback(() => {
     setFailed(false);
     authFetch('/api/exams').then(async (r) => { if (!r.ok) throw new Error(); const j = await r.json(); setExams(j.exams ?? []); }).catch(() => { setExams([]); setFailed(true); });
+    authFetch('/api/records/recent?limit=8').then(async (r) => (r.ok ? r.json() : null)).then((j) => setPapers(j?.papers ?? [])).catch(() => setPapers([]));
     authFetch('/api/notebooks').then(async (r) => (r.ok ? r.json() : null)).then((j) => setNbs(j?.notebooks ?? [])).catch(() => setNbs([]));
   }, []);
   useEffect(load, [load]);
@@ -98,6 +102,23 @@ export default function DashboardPage({ user }: { user?: User | null }) {
               <div className="dz-tile"><b>{t.marked}</b><span>Marked</span></div>
               <div className="dz-tile"><b>{t.released}</b><span>Released</span></div>
             </div>
+
+            {papers && papers.length > 0 && (
+              <section className="dz-card dz-sec" aria-labelledby="dz-pap">
+                <h2 id="dz-pap">Recent papers</h2>
+                <ul className="dz-list">
+                  {papers.map((p) => (
+                    <li key={p.entryId}><a className="dz-row" href={`/records/${encodeURIComponent(p.registrationNumber)}`}>
+                      <span className="m"><b>{p.registrationNumber}</b><span>{p.course ? `${p.course} · ` : ''}{p.examTitle} · {ago(p.uploadedAt)} ago</span></span>
+                      <span className={`dz-chip ${paperState(p).c}`}>{paperState(p).t}</span>
+                      {p.status === 'marked' && <span style={{ color: 'var(--mute)', fontSize: 13 }}>{p.total}/{p.maxTotal} · {p.percent}%</span>}
+                      <span style={{ color: 'var(--mute)', fontSize: 12 }}>{p.hasOriginal ? 'Original' : ''}{p.hasOriginal && p.hasMarked ? ' + ' : ''}{p.hasMarked ? 'Marked' : ''}</span>
+                      <Ic n="right" s={16} />
+                    </a></li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             <div className="dz-cols dz-sec">
               <section className="dz-card" aria-labelledby="dz-att">

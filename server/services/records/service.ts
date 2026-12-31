@@ -14,14 +14,25 @@ import type { CandidateSummary } from '../exams/results.js';
  */
 export interface RecordQuestion { number: string; marks: number | null; maxMarks: number }
 export interface RecordEntry {
-  entryId: string; examId: string; submissionId: string; examTitle: string; course: string | null; examDate: string; releasedAt: string;
+  entryId: string; examId: string; submissionId: string; examTitle: string; course: string | null; examDate: string;
+  /** When the paper reached Makdive. */
+  uploadedAt: string;
+  /** When the lecturer released the marks ('' until then). */
+  releasedAt: string;
+  /**
+   * Where the paper stands, as three separate facts:
+   * status: 'received' (original saved, not marked yet) or 'marked' (the AI has marked it and the marked copy is being or was made);
+   * approval: 'pending' until the lecturer has confirmed or corrected every mark, then 'approved';
+   * published: true only once the lecturer has released the result. A marked copy exists long before any of this.
+   */
+  status: 'received' | 'marked'; approval: 'pending' | 'approved'; published: boolean;
   total: number; maxTotal: number; percent: number; grade: string; passed: boolean | null; passPercent: number;
   questions: RecordQuestion[];
   /** 'scan' when Makdive holds the paper, 'chat' when it was marked in an AI chat from photos Makdive never received. */
   source: 'scan' | 'chat';
   /** The result version this entry was saved from (changes when a mark changes and is released again). */
   stamp: string;
-  files: { originalId?: string; originalName?: string; originalMime?: string; markedId?: string; markedStamp?: string };
+  files: { originalId?: string; originalFileId?: string; originalName?: string; originalMime?: string; markedId?: string; markedStamp?: string };
 }
 export interface StudentRecord extends OwnedRecord { registrationNumber: string; name?: string | null; entries: RecordEntry[] }
 
@@ -89,31 +100,34 @@ export function createRecords(deps: RecordsDeps) {
       // The newest finished export (by its own date, whatever order they are stored in): earlier ones are drafts.
       const set = [...exam.artifacts].filter((a) => a.status === 'ready').sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
       let saved = 0, withMarked = 0;
-      for (const s of list) {
-        const res = exam.results[s.submissionId];
-        const sub = exam.submissions.find((x) => x.id === s.submissionId);
-        if (!res || !sub || !deps.isReleased(res)) continue;
-        const reg = normalizeReg(s.candidateId); if (!reg) continue;
+      const byId = new Map(list.map((x) => [x.submissionId, x]));
+      const total = (() => { const sv = [...exam.schemes].reverse().find((x) => x.status === 'confirmed' && x.scheme); return sv?.scheme?.totalMarks ?? 0; })();
+      for (const sub of exam.submissions) {
+        if (sub.state === 'failed' && !sub.fileId) continue;
+        const res = exam.results[sub.id];
+        const s = byId.get(sub.id);
+        const reg = normalizeReg(sub.candidateId); if (!reg) continue;
         const rec = (await getRecord(userId, reg)) ?? null;
         const entries = rec?.entries ? [...rec.entries] : [];
         const key = `${exam.id}:${sub.id}`;
         const at = entries.findIndex((e) => e.entryId === key);
         const prev = at >= 0 ? entries[at] : undefined;
         const files: RecordEntry['files'] = { ...(prev?.files ?? {}) };
-        const changed = !prev || prev.stamp !== res.updatedAt;
+        const stamp = res?.updatedAt ?? 'received';
 
-        // The paper as attached. Photos taken in a chat were never sent to Makdive, so those entries hold marks only.
-        if (!sub.fromChat && (!files.originalId || changed)) {
+        // The paper as attached: copied into the records' own long-term storage the first time Makdive sees it, and never replaced by
+        // anything else. Photos taken in a chat were never sent to Makdive, so those entries hold marks only.
+        if (!sub.fromChat && (!files.originalId || files.originalFileId !== sub.fileId)) {
           try {
             const f = await deps.readExamFile(userId, sub.fileId);
             const meta = await putFile(userId, sub.fileName || f.name, f.mime, f.data);
             await dropFile(userId, files.originalId);
-            Object.assign(files, { originalId: meta.id, originalName: meta.name, originalMime: meta.mime });
+            Object.assign(files, { originalId: meta.id, originalFileId: sub.fileId, originalName: meta.name, originalMime: meta.mime });
           } catch { /* the upload may already have expired: keep what we had */ }
         }
-        // The paper marked in pen, drawn as released (the export stamps released papers).
+        // The AI-marked paper: its own file beside the original, drawn from the stored scan. It is replaced only by a newer marked copy.
         const markedId = set?.candidatePdfs[sub.id]; const markedStamp = set?.candidatePdfStamps[sub.id];
-        if (markedId && markedStamp && /\|released/.test(markedStamp) && files.markedStamp !== markedStamp) {
+        if (markedId && markedStamp && files.markedStamp !== markedStamp) {
           try {
             const f = await deps.readExamFile(userId, markedId);
             const meta = await putFile(userId, `${reg}-marked.pdf`, 'application/pdf', f.data);
@@ -123,18 +137,25 @@ export function createRecords(deps: RecordsDeps) {
         }
         if (files.markedId) withMarked++;
 
+        const marked = !!res && !!s;
+        const approved = !!res && res.questions.length > 0 && res.questions.every((q) => !!q.confirmed || !!q.override);
+        const published = deps.isReleased(res);
         const entry: RecordEntry = {
           entryId: key, examId: exam.id, submissionId: sub.id, examTitle: exam.title, course: exam.course ?? null,
-          examDate: exam.createdAt, releasedAt: res.released!.at, total: s.total, maxTotal: s.maxTotal, percent: Math.round(s.percent * 10) / 10,
-          grade: gradeFor(s.percent, exam.passPercent), passed: s.passed, passPercent: exam.passPercent,
-          questions: s.questions.map((q) => ({ number: q.number, marks: q.marks, maxMarks: q.maxMarks })),
-          source: sub.fromChat ? 'chat' : 'scan', stamp: res.updatedAt, files,
+          examDate: exam.createdAt, uploadedAt: prev?.uploadedAt ?? sub.uploadedAt ?? new Date().toISOString(), releasedAt: published ? res!.released!.at : '',
+          status: marked ? 'marked' : 'received', approval: approved || published ? 'approved' : 'pending', published,
+          total: s?.total ?? 0, maxTotal: s?.maxTotal ?? total, percent: s ? Math.round(s.percent * 10) / 10 : 0,
+          grade: s ? gradeFor(s.percent, exam.passPercent) : '-', passed: s?.passed ?? null, passPercent: exam.passPercent,
+          questions: (s?.questions ?? []).map((q) => ({ number: q.number, marks: q.marks, maxMarks: q.maxMarks })),
+          source: sub.fromChat ? 'chat' : 'scan', stamp, files,
         };
+        const changed = !prev || JSON.stringify({ ...prev, files: 0 }) !== JSON.stringify({ ...entry, files: 0 }) || JSON.stringify(prev.files) !== JSON.stringify(files);
+        if (!changed) continue;
         if (at >= 0) entries[at] = entry; else entries.push(entry);
-        entries.sort((a, b) => b.releasedAt.localeCompare(a.releasedAt));
+        entries.sort((a, b) => (b.releasedAt || b.uploadedAt).localeCompare(a.releasedAt || a.uploadedAt));
         const name = rec?.name || sub.candidateName || null;
         await deps.store.put(recordId(userId, reg), userId, { registrationNumber: reg, name, entries });
-        if (changed || !prev) saved++;
+        saved++;
       }
       return { saved, withMarkedPaper: withMarked };
     });
@@ -156,6 +177,13 @@ export function createRecords(deps: RecordsDeps) {
     const entries = r.entries.map(({ files, ...e }) => ({ ...e, hasOriginal: !!files.originalId, hasMarked: !!files.markedId, originalMime: files.originalMime ?? null }));
     const avg = entries.length ? Math.round((entries.reduce((a, e) => a + e.percent, 0) / entries.length) * 10) / 10 : null;
     return { registrationNumber: r.registrationNumber, name: r.name ?? null, average: avg, entries };
+  }
+
+  /** The newest papers across all students, for the dashboard. Registration numbers only. */
+  async function recent(userId: string, limit = 8) {
+    const all = await deps.store.list(userId, 5000);
+    const rows = all.flatMap((r) => r.entries.map((e) => ({ registrationNumber: r.registrationNumber, name: r.name ?? null, entryId: e.entryId, examId: e.examId, examTitle: e.examTitle, course: e.course, uploadedAt: e.uploadedAt, status: e.status, approval: e.approval, published: e.published, total: e.total, maxTotal: e.maxTotal, percent: e.percent, grade: e.grade, hasOriginal: !!e.files.originalId, hasMarked: !!e.files.markedId })));
+    return rows.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)).slice(0, Math.max(1, Math.min(30, limit)));
   }
 
   async function setName(userId: string, reg: string, name: string | null) {
@@ -248,8 +276,8 @@ export function createRecords(deps: RecordsDeps) {
       need(60 + e.questions.length * 15);
       page.drawRectangle({ x: M, y: y - 6, width: 595 - M * 2, height: 1, color: rgb(0.85, 0.85, 0.87) }); y -= 22;
       text(page, fit(`${e.course ? e.course + ' \u00B7 ' : ''}${e.examTitle}`, b, 13, 400), M, y, 13, b);
-      text(page, `${e.total}/${e.maxTotal}  ${e.percent}%  Grade ${e.grade}${e.passed === false ? '  (below pass mark)' : ''}`, 595 - M - 190, y, 11, b); y -= 16;
-      text(page, `Marks released ${e.releasedAt.slice(0, 10)}`, M, y, 9.5, f, rgb(0.42, 0.42, 0.45)); y -= 18;
+      text(page, e.status === 'received' ? 'Not marked yet' : `${e.total}/${e.maxTotal}  ${e.percent}%  Grade ${e.grade}${e.passed === false ? '  (below pass mark)' : ''}`, 595 - M - 190, y, 11, b); y -= 16;
+      text(page, e.published ? `Marks released ${e.releasedAt.slice(0, 10)}` : e.status === 'received' ? 'Received. Not marked yet.' : e.approval === 'approved' ? 'Approved by the lecturer. Not released.' : 'Marked by AI. Waiting for the lecturer to approve. Provisional.', M, y, 9.5, f, rgb(0.42, 0.42, 0.45)); y -= 18;
       for (const q of e.questions) { text(page, `Question ${q.number}`, M + 8, y, 10.5, f); text(page, `${q.marks ?? '-'} / ${q.maxMarks}`, M + 200, y, 10.5, f); y -= 15; }
       y -= 10;
     }
@@ -259,21 +287,22 @@ export function createRecords(deps: RecordsDeps) {
   /** Every released paper of one exam, marked in pen, in registration-number order, behind a cover and a results table. */
   async function classPdf(userId: string, examId: string): Promise<Buffer> {
     const all = await deps.store.list(userId, 5000);
-    const rows = all.map((r) => ({ r, e: r.entries.find((x) => x.examId === examId) })).filter((x): x is { r: StudentRecord; e: RecordEntry } => !!x.e)
+    const rows = all.map((r) => ({ r, e: r.entries.find((x) => x.examId === examId) })).filter((x): x is { r: StudentRecord; e: RecordEntry } => !!x.e && x.e.status === 'marked')
       .sort((a, b) => a.r.registrationNumber.localeCompare(b.r.registrationNumber, undefined, { numeric: true }));
-    if (!rows.length) throw new RecordsError('NOT_FOUND', 'No released papers for this exam yet.', 404);
+    if (!rows.length) throw new RecordsError('NOT_FOUND', 'No marked papers for this exam yet.', 404);
     const doc = await PDFDocument.create(); const { f, b } = await fonts(doc); const first = rows[0].e;
     doc.setTitle(`${first.examTitle}: marked papers`); doc.setProducer('Makdive'); doc.setCreator('Makdive');
     let page = doc.addPage([595, 842]); const M = 48; let y = 760;
     text(page, 'makdive', M, 790, 13, b); text(page, fit(first.examTitle, b, 26, 500), M, y, 26, b); y -= 28;
     if (first.course) { text(page, first.course, M, y, 14, f); y -= 22; }
     text(page, `${rows.length} marked paper${rows.length === 1 ? '' : 's'} \u00B7 ${first.examDate.slice(0, 10)}`, M, y, 11, f, rgb(0.42, 0.42, 0.45)); y -= 38;
+    if (rows.some((x) => !x.e.published)) { text(page, '* not yet released by the lecturer (provisional)', M, y, 9, f, rgb(0.42, 0.42, 0.45)); y -= 18; }
     const cols = [M, M + 130, M + 330, M + 400, M + 450]; ['Registration number', 'Name', 'Marks', '%', 'Grade'].forEach((h, i) => text(page, h, cols[i], y, 9.5, b)); y -= 8;
     for (const { r, e } of rows) {
       if (y < 60) { page = doc.addPage([595, 842]); y = 790; }
       y -= 16; page.drawRectangle({ x: M, y: y - 4, width: 595 - M * 2, height: 0.5, color: rgb(0.88, 0.88, 0.9) });
       text(page, r.registrationNumber, cols[0], y, 10, f); text(page, fit(r.name ?? '', f, 10, 190), cols[1], y, 10, f);
-      text(page, `${e.total}/${e.maxTotal}`, cols[2], y, 10, f); text(page, `${e.percent}`, cols[3], y, 10, f); text(page, e.grade, cols[4], y, 10, b);
+      text(page, `${e.total}/${e.maxTotal}`, cols[2], y, 10, f); text(page, `${e.percent}`, cols[3], y, 10, f); text(page, e.published ? e.grade : `${e.grade}*`, cols[4], y, 10, b);
     }
     for (const { r, e } of rows) {
       let copied = false;
@@ -294,6 +323,6 @@ export function createRecords(deps: RecordsDeps) {
     return Buffer.from(await doc.save());
   }
 
-  return { syncExam, search, student, setName, paper, pageImage, pageCountOf, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf };
+  return { syncExam, search, student, recent, setName, paper, pageImage, pageCountOf, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf };
 }
 export type Records = ReturnType<typeof createRecords>;

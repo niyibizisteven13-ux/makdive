@@ -50,15 +50,18 @@ test('one stable record per account and registration number', () => {
   assert.equal(recordId(A, ' reg 001 '), recordId(A, 'REG001')); assert.notEqual(recordId(A, 'REG001'), recordId(B, 'REG001')); assert.equal(normalizeReg(' reg 0 01'), 'REG001');
 });
 
-test('approving saves each released student with marks, grade, the original and the marked paper; unapproved work is not saved', async () => {
+test('every paper is saved in its student\u2019s record as it arrives: marks, grade, the original and the AI-marked copy, with approval and release as separate fields', async () => {
   const { records, examId } = await setup();
   const out = await records.syncExam(A, examId);
-  assert.equal(out.saved, 3); assert.equal(out.withMarkedPaper, 2);
+  assert.equal(out.saved, 4); assert.equal(out.withMarkedPaper, 2);
   const s = await records.student(A, 'REG001');
   assert.equal(s.name, 'Alice Test'); assert.equal(s.entries.length, 1);
   const e = s.entries[0]; assert.equal(e.course, 'ECON 201'); assert.equal(e.examTitle, 'Microeconomics final'); assert.equal(e.total, 17); assert.equal(e.percent, 85); assert.equal(e.grade, 'A');
   assert.deepEqual(e.questions.map((q) => [q.number, q.marks, q.maxMarks]), [['1', 8.5, 10], ['2', 8.5, 10]]); assert.ok(e.hasOriginal && e.hasMarked);
-  await assert.rejects(records.student(A, 'REG004'), /No record/, 'a paper that was not approved has no record');
+  assert.deepEqual([e.status, e.published], ['marked', true]);
+  const pending = (await records.student(A, 'REG004')).entries[0];
+  assert.deepEqual([pending.status, pending.approval, pending.published], ['marked', 'pending', false], 'marked by AI, not approved, not released: kept apart');
+  assert.ok(pending.hasOriginal, 'the original is saved before anyone approves anything'); assert.equal(pending.hasMarked, false, 'no marked copy was built for this one yet');
   const chat = (await records.student(A, 'REG003')).entries[0]; assert.equal(chat.source, 'chat'); assert.equal(chat.hasOriginal, false); assert.equal(chat.hasMarked, false);
 });
 
@@ -77,7 +80,7 @@ test('saving again changes nothing; a changed and re-approved mark replaces the 
   assert.deepEqual(await records.syncExam(A, examId), { saved: 0, withMarkedPaper: 2 });
   const before = (await records.student(A, 'REG002')).entries[0];
   await exams.update(examId, A, (e: any) => { e.results.s2.updatedAt = '2026-12-31T12:00:00Z'; e.results.s2.released = { at: '2026-12-31T12:05:00Z', by: A, resultUpdatedAt: '2026-12-31T12:00:00Z' }; });
-  setList([sum('s1', 'REG001', 17), sum('s2', 'REG002', 15)]);
+  setList([sum('s1', 'REG001', 17), sum('s2', 'REG002', 15), sum('s3', 'REG003', 12), sum('s4', 'REG004', 5)]);
   assert.equal((await records.syncExam(A, examId)).saved, 1);
   const after = (await records.student(A, 'REG002')); assert.equal(after.entries.length, 1, 'the same exam is one entry, not two');
   assert.equal(after.entries[0].total, 15); assert.equal(after.entries[0].grade, 'B'); assert.notEqual(after.entries[0].stamp, before.stamp);
@@ -94,9 +97,9 @@ test('another account cannot see or open anything', async () => {
 test('search by registration number (exact first, then starting with), by name, and the empty search lists everyone', async () => {
   const { records, examId } = await setup(); await records.syncExam(A, examId);
   assert.deepEqual((await records.search(A, 'REG001')).map((r) => r.registrationNumber), ['REG001']);
-  assert.deepEqual((await records.search(A, 'reg00')).map((r) => r.registrationNumber), ['REG001', 'REG002', 'REG003']);
+  assert.deepEqual((await records.search(A, 'reg00')).map((r) => r.registrationNumber), ['REG001', 'REG002', 'REG003', 'REG004']);
   assert.deepEqual((await records.search(A, 'alice')).map((r) => r.registrationNumber), ['REG001']);
-  assert.equal((await records.search(A, '')).length, 3); assert.deepEqual(await records.search(A, 'nobody'), []);
+  assert.equal((await records.search(A, '')).length, 4); assert.deepEqual(await records.search(A, 'nobody'), []);
   await records.setName(A, 'REG002', '  Bob Test '); assert.equal((await records.student(A, 'REG002')).name, 'Bob Test');
 });
 
@@ -105,9 +108,9 @@ test('the results PDF and the whole-class PDF are real PDFs: class pages = cover
   const one = await PDFDocument.load(await records.studentPdf(A, 'REG001')); assert.ok(one.getPageCount() >= 1);
   const cls = await PDFDocument.load(await records.classPdf(A, examId));
   // cover (1) + REG001 marked (2) + REG002 marked (1) + REG003 placeholder (1, marks only)
-  assert.equal(cls.getPageCount(), 5);
-  assert.deepEqual((await records.examsWithRecords(A)).map((x) => [x.title, x.course, x.students]), [['Microeconomics final', 'ECON 201', 3]]);
-  await assert.rejects(records.classPdf(A, 'no-such-exam'), /No released papers/);
+  assert.equal(cls.getPageCount(), 6, 'cover + marked papers + a marks-only page for each paper with no marked copy yet');
+  assert.deepEqual((await records.examsWithRecords(A)).map((x) => [x.title, x.course, x.students]), [['Microeconomics final', 'ECON 201', 4]]);
+  await assert.rejects(records.classPdf(A, 'no-such-exam'), /No marked papers/);
 });
 
 test('names with characters a PDF font cannot draw do not break the exports', async () => {

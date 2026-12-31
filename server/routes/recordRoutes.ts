@@ -45,6 +45,7 @@ recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked)/pages
 }));
 recordsRouter.get('/students/:reg/results.pdf', run(async (req, res) => { send(res, { data: await records.studentPdf(userIdOf(req), reg(req)), mime: 'application/pdf', filename: `${reg(req)}-results.pdf` }, req.query.download === '1'); }));
 
+recordsRouter.get('/recent', run(async (req, res) => { res.set('Cache-Control', 'private, no-store'); res.json({ papers: await records.recent(userIdOf(req), parseInt(String(req.query.limit ?? '8'), 10) || 8) }); }));
 recordsRouter.get('/exams', run(async (req, res) => { res.json({ exams: await records.examsWithRecords(userIdOf(req)) }); }));
 recordsRouter.get('/exams/:examId/class.pdf', run(async (req, res) => { send(res, { data: await records.classPdf(userIdOf(req), String(req.params.examId).slice(0, 80)), mime: 'application/pdf', filename: `class-${String(req.params.examId).slice(0, 8)}.pdf` }, req.query.download === '1'); }));
 /** Saves records for an exam whose marks were already released (before records existed, or to add the marked papers once they are ready). */

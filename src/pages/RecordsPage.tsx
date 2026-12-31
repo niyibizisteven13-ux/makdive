@@ -8,7 +8,7 @@ import { authFetch } from '../utils/authFetch';
  * to the paper marked in pen. Everything shown is what Makdive saved when the lecturer approved the marks.
  */
 type Row = { registrationNumber: string; name: string | null; exams: number; lastExam: string | null; lastPercent: number | null; lastGrade: string | null };
-type Entry = { entryId: string; examId: string; examTitle: string; course: string | null; examDate: string; releasedAt: string; total: number; maxTotal: number; percent: number; grade: string; passed: boolean | null; passPercent: number; source: 'scan' | 'chat'; questions: Array<{ number: string; marks: number | null; maxMarks: number }>; hasOriginal: boolean; hasMarked: boolean };
+type Entry = { entryId: string; examId: string; examTitle: string; course: string | null; examDate: string; uploadedAt: string; releasedAt: string; status: 'received' | 'marked'; approval: 'pending' | 'approved'; published: boolean; total: number; maxTotal: number; percent: number; grade: string; passed: boolean | null; passPercent: number; source: 'scan' | 'chat'; questions: Array<{ number: string; marks: number | null; maxMarks: number }>; hasOriginal: boolean; hasMarked: boolean };
 type Student = { registrationNumber: string; name: string | null; average: number | null; entries: Entry[] };
 type ExamRow = { examId: string; title: string; course: string | null; date: string; students: number };
 
@@ -40,12 +40,16 @@ const CSS = `
 .rc-pg{width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:12px;background:#fff}
 .rc-note{padding:28px 16px;border:1px dashed var(--line);border-radius:14px;color:var(--mute);text-align:center;font-size:14px}
 .rc-pass{font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px}
+.rc-pass{background:var(--fill);color:var(--mute)}.rc-pass.a{background:color-mix(in srgb,var(--amber,#f59e0b) 16%,transparent);color:var(--amber,#f59e0b)}
 .rc-pass.y{background:color-mix(in srgb,var(--green) 15%,transparent);color:var(--green)}.rc-pass.n{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
 .rc-class{display:flex;align-items:center;gap:12px;padding:12px 4px;flex-wrap:wrap}.rc-class .m{flex:1;min-width:180px}
 @media(min-width:1000px){.rc-cols{grid-template-columns:repeat(2,minmax(0,1fr))}.rc-seg{display:none}}
 @media(max-width:999px){.rc-cols .rc-col.off{display:none}}
 `;
 
+/** The state of a paper in plain words: three separate facts, shown together. */
+const stateOf = (e: Pick<Entry, 'status' | 'approval' | 'published' | 'hasMarked'>) =>
+  e.published ? { t: 'Released', c: 'y' } : e.status === 'received' ? { t: 'Received. Marking starts by itself', c: '' } : e.approval === 'approved' ? { t: 'Approved, not released', c: 'y' } : { t: e.hasMarked ? 'AI-marked, waiting for your approval' : 'AI-marked, preparing the marked copy', c: 'a' };
 const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 const jsonOf = async <T,>(r: Response): Promise<T> => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error((j as { error?: string }).error || `Something went wrong (${r.status}).`); return j as T; };
 
@@ -82,31 +86,32 @@ function Paper({ title, path, off, empty }: { title: string; path: string | null
   );
 }
 
-function EntryCard({ reg, e, onDelete }: { reg: string; e: Entry; onDelete: () => void }) {
-  const [open, setOpen] = useState(false); const [side, setSide] = useState<'original' | 'marked'>('original');
+function EntryCard({ reg, e, onDelete, first }: { reg: string; e: Entry; onDelete: () => void; first?: boolean }) {
+  const [open, setOpen] = useState(!!first); const [side, setSide] = useState<'original' | 'marked'>('original');
   const base = `/api/records/students/${encodeURIComponent(reg)}/entries/${encodeURIComponent(e.entryId)}`;
   return (
     <section className="dz-card rc-entry">
       <div className="rc-top">
-        <div className="m"><b>{e.course ? `${e.course} · ` : ''}{e.examTitle}</b><span>{date(e.examDate)} · approved {date(e.releasedAt)}</span></div>
-        {e.passed != null && <span className={`rc-pass ${e.passed ? 'y' : 'n'}`}>{e.passed ? 'Passed' : 'Below pass mark'}</span>}
-        <div className="rc-score"><b>{e.total}/{e.maxTotal}</b><span>{e.percent}%</span></div>
-        <span className={`rc-grade ${e.grade}`} aria-label={`Grade ${e.grade}`}>{e.grade}</span>
+        <div className="m"><b>{e.course ? `${e.course} · ` : ''}{e.examTitle}</b><span>{date(e.examDate)} · received {date(e.uploadedAt)}</span></div>
+        <span className={`rc-pass ${stateOf(e).c}`}>{stateOf(e).t}</span>
+        {e.status === 'marked' && e.passed != null && <span className={`rc-pass ${e.passed ? 'y' : 'n'}`}>{e.passed ? 'Passed' : 'Below pass mark'}</span>}
+        {e.status === 'marked' ? <><div className="rc-score"><b>{e.total}/{e.maxTotal}</b><span>{e.percent}%</span></div>
+        <span className={`rc-grade ${e.grade}`} aria-label={`Grade ${e.grade}`}>{e.grade}</span></> : <div className="rc-score"><span>Not marked yet</span></div>}
       </div>
       <table className="rc-q" aria-label="Marks per question"><thead><tr><th>Question</th><th>Marks</th></tr></thead>
         <tbody>{e.questions.map((q) => <tr key={q.number}><td>{q.number}</td><td>{q.marks ?? '-'} / {q.maxMarks}</td></tr>)}</tbody></table>
       <div className="rc-actions">
         <button className="dz-btn" onClick={() => setOpen((v) => !v)} aria-expanded={open}>{open ? 'Hide papers' : 'View papers'}</button>
-        {e.hasOriginal && <button className="dz-btn ghost" onClick={() => void save(`${base}/original`, `${reg}-original`)}>Download original</button>}
-        {e.hasMarked && <button className="dz-btn ghost" onClick={() => void save(`${base}/marked`, `${reg}-marked.pdf`)}>Download marked</button>}
+        {e.hasOriginal && <button className="dz-btn ghost" onClick={() => void save(`${base}/original`, `${reg}-original`)}>Download original paper</button>}
+        {e.hasMarked && <button className="dz-btn ghost" onClick={() => void save(`${base}/marked`, `${reg}-marked.pdf`)}>Download AI-marked paper</button>}
         <button className="dz-btn ghost" onClick={() => { if (window.confirm('Delete this exam from the record, with its papers? This cannot be undone.')) onDelete(); }}>Delete</button>
       </div>
       {open && (
         <div className="rc-view">
-          <div className="rc-seg" role="tablist" aria-label="Which paper"><button role="tab" aria-selected={side === 'original'} className={side === 'original' ? 'on' : ''} onClick={() => setSide('original')}>As attached</button><button role="tab" aria-selected={side === 'marked'} className={side === 'marked' ? 'on' : ''} onClick={() => setSide('marked')}>Marked in pen</button></div>
+          <div className="rc-seg" role="tablist" aria-label="Which paper"><button role="tab" aria-selected={side === 'original'} className={side === 'original' ? 'on' : ''} onClick={() => setSide('original')}>Original paper</button><button role="tab" aria-selected={side === 'marked'} className={side === 'marked' ? 'on' : ''} onClick={() => setSide('marked')}>AI-marked paper</button></div>
           <div className="rc-cols">
-            <Paper title="As attached" path={e.hasOriginal ? `${base}/original` : null} off={side !== 'original'} empty={e.source === 'chat' ? 'Marked in a chat from photos. Makdive holds the marks, not the paper.' : 'The original paper is not stored.'} />
-            <Paper title="Marked in pen" path={e.hasMarked ? `${base}/marked` : null} off={side !== 'marked'} empty={e.source === 'chat' ? 'There is no scan to draw on.' : 'The marked paper is still being prepared. Open this page again in a minute.'} />
+            <Paper title="Original paper" path={e.hasOriginal ? `${base}/original` : null} off={side !== 'original'} empty={e.source === 'chat' ? 'Marked in a chat from photos. Makdive holds the marks, not the paper.' : 'The original paper is not stored.'} />
+            <Paper title="AI-marked paper" path={e.hasMarked ? `${base}/marked` : null} off={side !== 'marked'} empty={e.source === 'chat' ? 'There is no scan to draw on.' : (e.status === 'received' ? 'Marking starts by itself once the marking scheme is confirmed. The marked copy will appear here.' : 'The marked copy is being prepared and will appear here by itself.')} />
           </div>
         </div>
       )}
@@ -118,6 +123,9 @@ function StudentView({ reg, user }: { reg: string; user?: User | null }) {
   const [s, setS] = useState<Student | null>(null); const [err, setErr] = useState(''); const [edit, setEdit] = useState(false); const [name, setName] = useState('');
   const load = useCallback(() => { setErr(''); authFetch(`/api/records/students/${encodeURIComponent(reg)}`).then((r) => jsonOf<Student>(r)).then((j) => { setS(j); setName(j.name ?? ''); }).catch((e) => setErr(e.message)); }, [reg]);
   useEffect(load, [load]);
+  // While a paper is being marked or its marked copy is being made, check again by itself (for up to ten minutes).
+  const waiting = !!s?.entries.some((e) => e.status === 'received' || !e.hasMarked);
+  useEffect(() => { if (!waiting) return; let n = 0; const t = setInterval(() => { if (++n > 100) clearInterval(t); else load(); }, 6000); return () => clearInterval(t); }, [waiting, load]);
   const rename = async () => { await authFetch(`/api/records/students/${encodeURIComponent(reg)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() || null }) }); setEdit(false); load(); };
   const remove = async (id: string) => { await authFetch(`/api/records/students/${encodeURIComponent(reg)}/entries/${encodeURIComponent(id)}`, { method: 'DELETE' }); if (s && s.entries.length <= 1) window.location.href = '/records'; else load(); };
   return (
@@ -134,7 +142,7 @@ function StudentView({ reg, user }: { reg: string; user?: User | null }) {
             <button className="dz-btn" onClick={() => void save(`/api/records/students/${encodeURIComponent(reg)}/results.pdf`, `${reg}-results.pdf`)}>Download results</button>
           </div>
           <div className="dz-tiles" style={{ marginTop: 0 }}><div className="dz-tile"><b>{s.entries.length}</b><span>{s.entries.length === 1 ? 'Exam' : 'Exams'}</span></div><div className="dz-tile"><b>{s.average != null ? `${s.average}%` : '–'}</b><span>Average</span></div></div>
-          <div className="dz-sec">{s.entries.map((e) => <EntryCard key={e.entryId} reg={s.registrationNumber} e={e} onDelete={() => void remove(e.entryId)} />)}</div>
+          <div className="dz-sec">{s.entries.map((e, i) => <EntryCard first={i === 0} key={e.entryId} reg={s.registrationNumber} e={e} onDelete={() => void remove(e.entryId)} />)}</div>
           <p style={{ color: 'var(--mute)', fontSize: 13, marginTop: 24 }}>
             <button className="rc-link" onClick={() => { if (window.confirm(`Delete the whole record of ${s.registrationNumber}, with all papers? This cannot be undone.`)) void authFetch(`/api/records/students/${encodeURIComponent(reg)}`, { method: 'DELETE' }).then(() => { window.location.href = '/records'; }); }}>Delete this student&rsquo;s record</button>
           </p>

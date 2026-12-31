@@ -22,6 +22,7 @@ import { isReleased } from './services/exams/service.js';
 import { getFileUrlSecret } from './auth/secrets.js';
 import { isPrimary } from './utils/cluster.js';
 import logger from './utils/logger.js';
+import { createAutoPipeline } from './services/autoPipeline.js';
 
 const num = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : d);
 const dir = (env: string | undefined, fallback: string) => path.resolve(env ?? fallback);
@@ -97,6 +98,15 @@ export async function startRuntime(): Promise<void> {
   started = true;
   await fileJobQueue.init();
   const shared = isPrimary();
+  // Papers follow their exam on their own: saved to the students' records, marked, marked copies built and saved. Primary server only.
+  if (shared) {
+    const pipeline = createAutoPipeline({
+      exams: examStore, autoMark: !/^(off|false|0)$/i.test(process.env.AUTO_MARK ?? ''),
+      startMarking: (u, e, o) => examService.startMarking(u, e, o), requestExport: (u, e) => examService.requestExport(u, e),
+      syncRecords: (u, e) => records.syncExam(u, e), log: (m, meta) => logger.info(m, meta),
+    });
+    examStore.onWrite = (rec) => pipeline.schedule(rec.ownerId, rec.id);
+  }
   const sweep = async () => {
     try {
       const none = async () => 0 as number;

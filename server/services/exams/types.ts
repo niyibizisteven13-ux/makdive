@@ -62,6 +62,8 @@ export interface Submission {
   scanOnly?: boolean;
   /** Marked in the lecturer's Claude or ChatGPT chat from photos taken there. No file is stored here: marks, reasons and notes only. */
   fromChat?: boolean;
+  /** Added from an AI app's chat: that app does the marking, so Makdive's own marker leaves it alone. */
+  via?: 'ai_app';
   originalFileId?: string;
 }
 

@@ -324,6 +324,8 @@ export function createExternalMarking(deps: ExternalDeps) {
     const reg = input.registrationNumber?.trim().toUpperCase().slice(0, 60);
     const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], reg ? [{ fileName: input.name, candidateId: reg }] : []);
     const added = out.accepted.map((s) => ({ registrationNumber: s.candidateId, pages: s.pages, readFrom: s.identity }));
+    // Mark where it came from, so Makdive's own marker does not mark it a second time behind the AI app's back.
+    await deps.store.update(examId, userId, (x) => { for (const a of out.accepted) { const sub = x.submissions.find((y) => y.candidateId === a.candidateId); if (sub) sub.via = 'ai_app'; } });
     // Never say "saved" unless the exam record really holds the script and its file is readable.
     if (out.accepted.length) {
       const after = await load(userId, examId);

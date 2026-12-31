@@ -12,6 +12,8 @@ export interface OwnedRecord { id: string; ownerId: string; createdAt: string; u
  */
 export class OwnedRecordStore<T extends OwnedRecord> {
   private dir: string;
+  /** Called after every successful write (create, put, update). Lets other parts react to a change without polling. Never throws into the writer. */
+  onWrite?: (rec: T) => void;
 
   constructor(dir: string, private ttlMs = 90 * 24 * 60 * 60 * 1000) {
     this.dir = path.resolve(dir);
@@ -28,6 +30,7 @@ export class OwnedRecordStore<T extends OwnedRecord> {
     const tmp = `${f}.${randomUUID()}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(rec), { mode: 0o600 });
     await fs.rename(tmp, f);
+    try { this.onWrite?.(rec); } catch { /* a listener must never break a save */ }
   }
 
   async create(ownerId: string, data: Omit<T, keyof OwnedRecord>): Promise<T> {

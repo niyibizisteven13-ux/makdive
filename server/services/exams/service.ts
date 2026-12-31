@@ -308,6 +308,21 @@ export function createExamService(deps: ExamDeps) {
     return deps.documents.recognizeCached(userId, { buffer: original, name: sub.fileName.replace(/\.[a-z0-9]+$/i, sub.typed ? '.pdf' : '$&'), sourceFileId: sub.fileId }, { crossCheck: true, ...(sub.typed ? { forceRecognition: true } : {}) }, { signal });
   }
 
+  /**
+   * The reading of a script (positions of every answer), whenever it is needed. A reading can be missing for two honest reasons:
+   * the paper came from an AI app and Makdive never read it, or the saved reading was cleared after its retention. The original
+   * paper is kept, so Makdive reads it again instead of asking the lecturer to upload it a second time.
+   */
+  async function docFor(userId: string, examId: string, sub: Submission) {
+    const have = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null;
+    if (have || sub.fromChat || !deps.visionAvailable()) return have;
+    await deps.beforeAi?.(userId);
+    const { record, cached } = await recognizeSubmission(userId, sub);
+    if (!cached) await charge(userId, examId, null, { model: record.result.model ?? 'reading', input: record.result.usage.input, output: record.result.usage.output, what: 'read' });
+    await mutate(userId, examId, (e) => { const x = e.submissions.find((y) => y.id === sub.id); if (x) x.documentId = record.id; });
+    return record;
+  }
+
   /** Text of a teacher document: its own text when it has some, otherwise handwriting/scan recognition. */
   async function documentTextOf(userId: string, fileId: string, name: string, ctx?: JobContext): Promise<{ text: string; documentId?: string }> {
     const { data, meta } = await deps.fileStore.read(fileId, userId);
@@ -907,9 +922,9 @@ export function createExamService(deps: ExamDeps) {
   async function correctTranscription(userId: string, examId: string, ref: { submission: string }, input: { elementId?: string; page?: number; from?: string; to: string; remark?: boolean }) {
     const exam = await load(userId, examId);
     const sub = findSub(exam, ref.submission);
-    if (!sub?.documentId) throw new ExamInputError('UNKNOWN_CANDIDATE', `No recognised script for "${ref.submission}".`, 404);
-    const doc = await deps.documents.get(userId, sub.documentId);
-    if (!doc) throw new ExamInputError('DOCUMENT_EXPIRED', 'The recognised script has expired; upload it again.', 410);
+    if (!sub) throw new ExamInputError('UNKNOWN_CANDIDATE', `No script for "${ref.submission}".`, 404);
+    const doc = await docFor(userId, examId, sub).catch(() => null);
+    if (!doc) throw new ExamInputError('DOCUMENT_UNAVAILABLE', 'Makdive could not read this script again just now. The original paper is safely stored: try again in a moment.', 503);
     const els = doc.result.pages.flatMap((p) => p.elements.map((e) => ({ page: p.page, el: e, text: finalText(e, doc.corrections) })));
     let target = input.elementId ? els.find((x) => x.el.id === input.elementId) : undefined;
     if (!target && input.from) {
@@ -949,10 +964,10 @@ export function createExamService(deps: ExamDeps) {
     const exam = await load(userId, examId);
     const sub = exam.submissions.find((s) => s.id === submissionId);
     const res = exam.results[submissionId];
-    if (!sub?.documentId || !res) throw new JobError('NOT_MARKED', 'This script has not been marked yet.');
+    if (!sub || !res) throw new JobError('NOT_MARKED', 'This script has not been marked yet.');
     await requireMarkableSubmission(userId, sub);
-    const doc = await deps.documents.get(userId, sub.documentId);
-    if (!doc) throw new JobError('DOCUMENT_EXPIRED', 'The recognised script has expired.');
+    const doc = await docFor(userId, examId, sub).catch(() => null);
+    if (!doc) throw new JobError('DOCUMENT_UNAVAILABLE', 'Makdive could not read this script again just now. The original paper is safely stored.');
     const scheme = schemeOf(exam, res.schemeVersion)!;
     const match = matchAnswers(doc.result, doc.corrections, scheme);
     const agent = await deps.agent(userId);
@@ -1048,18 +1063,9 @@ export function createExamService(deps: ExamDeps) {
       }
       if (!pdf && !sub.fromChat) {
         try {
-          let doc = sub.documentId ? await deps.documents.get(userId, sub.documentId) : null;
-          // A paper saved from an AI chat has not been read by Makdive yet. Read it now so the pen marks can be placed on the answers;
-          // when that is not possible, the marks still go on a summary page after the untouched scan, and the lecturer is told.
-          if (!doc && deps.visionAvailable()) {
-            try {
-              await deps.beforeAi?.(userId);
-              const { record, cached } = await recognizeSubmission(userId, sub);
-              if (!cached) await charge(userId, examId, null, { model: record.result.model ?? 'reading', input: record.result.usage.input, output: record.result.usage.output, what: 'read' });
-              await mutate(userId, examId, (e) => { const x = e.submissions.find((y) => y.id === sub.id); if (x) x.documentId = record.id; });
-              doc = record;
-            } catch { doc = null; }
-          }
+          // Papers from an AI app were never read by Makdive: read them now so pen marks land beside the answers. When that is not possible
+          // the marks go on a summary page after the untouched scan, and the lecturer is told.
+          let doc = await docFor(userId, examId, sub).catch(() => null);
           if (!doc) {
             const pagesOf = Array.from({ length: Math.max(1, sub.pages) }, (_, i) => ({ page: i + 1, source: 'recognition' as const, width: 1000, height: 1400, deskewDegrees: 0, transforms: [], quality: { score: 1, issues: [] } as any, elements: [], readingOrder: [], languages: [], notes: [], needsReview: false }));
             doc = { result: { pipelineVersion: 'none', file: { name: sub.fileName, sha256: sub.sha256, format: sub.mime === 'application/pdf' ? 'pdf' : 'image', totalPages: sub.pages }, pages: pagesOf, needsReview: false, model: null, usage: { input: 0, output: 0 }, limitations: ['not read by Makdive'] } } as any;
@@ -1210,8 +1216,8 @@ export function createExamService(deps: ExamDeps) {
     if (sub.fromChat) throw new ExamInputError('MARKED_IN_CHAT', 'This script was marked in Claude or ChatGPT from photos taken there. Its marks and notes are in the results; no scanned pages are stored here.', 409);
     const scheme = schemeOf(exam, res.schemeVersion)!;
     const summary = summarizeCandidate(res, sub, scheme, exam.passPercent);
-    const doc = sub.documentId ? await deps.documents.get(userId, sub.documentId) : null;
-    if (!doc) throw new ExamInputError('DOCUMENT_EXPIRED', 'The recognised script has expired; upload it again.', 410);
+    const doc = await docFor(userId, examId, sub).catch(() => null);
+    if (!doc) throw new ExamInputError('DOCUMENT_UNAVAILABLE', 'Makdive could not read this script again just now. The original paper is safely stored: try again in a moment.', 503);
     const layout = computeLayout(doc.result, res, summary);
     const view = await candidateView(userId, examId, sub.id);
     return {
