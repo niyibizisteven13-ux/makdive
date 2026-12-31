@@ -313,14 +313,26 @@ export function createExamService(deps: ExamDeps) {
    * the paper came from an AI app and Makdive never read it, or the saved reading was cleared after its retention. The original
    * paper is kept, so Makdive reads it again instead of asking the lecturer to upload it a second time.
    */
+  const reading = new Map<string, Promise<Awaited<ReturnType<typeof recognizeSubmission>>['record'] | null>>();
   async function docFor(userId: string, examId: string, sub: Submission) {
     const have = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null;
     if (have || sub.fromChat || !deps.visionAvailable()) return have;
+    // One reading at a time per script: a request that arrives while it is being read waits for the same result.
+    const k = `${userId}:${sub.id}`; const running = reading.get(k); if (running) return running;
+    const p = readNow(userId, examId, sub).finally(() => reading.delete(k)); reading.set(k, p); return p;
+  }
+  async function readNow(userId: string, examId: string, sub: Submission) {
     await deps.beforeAi?.(userId);
     const { record, cached } = await recognizeSubmission(userId, sub);
     if (!cached) await charge(userId, examId, null, { model: record.result.model ?? 'reading', input: record.result.usage.input, output: record.result.usage.output, what: 'read' });
     await mutate(userId, examId, (e) => { const x = e.submissions.find((y) => y.id === sub.id); if (x) x.documentId = record.id; });
     return record;
+  }
+  /** Reads one script's handwriting now (or returns the reading it already has). Null when Makdive cannot read it. */
+  async function readScript(userId: string, examId: string, submissionId: string) {
+    const exam = await load(userId, examId); const sub = exam.submissions.find((x) => x.id === submissionId);
+    if (!sub || sub.fromChat) return null;
+    return docFor(userId, examId, sub).catch(() => null);
   }
 
   /** Text of a teacher document: its own text when it has some, otherwise handwriting/scan recognition. */
@@ -1072,7 +1084,18 @@ export function createExamService(deps: ExamDeps) {
             set.problems.push(`${s.candidateId}: Makdive has not read this handwriting, so the marks are on the summary page after the scan and not beside the answers.`);
           }
           const original = (await deps.fileStore.read(sub.fileId, userId)).data;
-          const draw = () => annotateScript({ original, fileName: sub.fileName, doc: doc.result, result: res, summary: s, scheme, meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
+          // The marks were given without knowing where each answer sits on the page (an AI app marked from the pictures). Now that the paper is
+          // read, tie every question to the writing Makdive matched to it, so its marks are drawn beside that answer. A question with no
+          // confident match stays on the summary page: nothing is placed by guessing.
+          let drawRes = res;
+          if (res.questions.some((q) => !q.mappedElementIds.length)) {
+            const m = matchAnswers(doc.result, doc.corrections, scheme);
+            if (res.questions.some((q) => !q.mappedElementIds.length && (m.questions[q.questionId]?.elementIds.length ?? 0) > 0)) {
+              drawRes = { ...res, questions: res.questions.map((q) => (q.mappedElementIds.length ? q : { ...q, mappedElementIds: m.questions[q.questionId]?.elementIds ?? [] })) };
+              await mutate(userId, examId, (e) => { const r = e.results[sub.id]; if (r) r.questions = r.questions.map((q) => (q.mappedElementIds.length ? q : { ...q, mappedElementIds: m.questions[q.questionId]?.elementIds ?? [] })); }).catch(() => undefined);
+            }
+          }
+          const draw = () => annotateScript({ original, fileName: sub.fileName, doc: doc.result, result: drawRes, summary: s, scheme, summaryPage: 'always', meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
           // Reopen, render and match the PDF to the stored marks before anyone can download it; one redraw on failure.
           let out = await draw();
           const expect = { candidateId: s.candidateId, revision: exam.resultRevision, sourcePages: out.sourcePages, total: s.total, maxTotal: s.maxTotal, placedMarks: out.placed };
@@ -1468,6 +1491,7 @@ export function createExamService(deps: ExamDeps) {
   }
 
   return {
+    readScript,
     /** Whether overnight (half-price batch) marking can be chosen. */
     overnightAvailable: () => !!deps.overnightQueue,
     eventsSince, subscribe, cancelRun, setPreferences,

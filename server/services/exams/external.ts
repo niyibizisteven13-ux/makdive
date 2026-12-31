@@ -44,6 +44,8 @@ export interface ExternalDeps {
   setScheme?: (userId: string, examId: string, scheme: unknown) => Promise<{ version: number; status: string; errors: string[]; warnings: string[] }>;
   /** Confirms the latest draft scheme, on the lecturer's clear instruction in the chat. */
   confirmScheme?: (userId: string, examId: string) => Promise<{ version: number; status: string }>;
+  /** Reads a script's handwriting now (or returns the reading it has). Used so marks can be drawn beside the answers. */
+  readScript?: (userId: string, examId: string, submissionId: string) => Promise<{ id: string } | null>;
   /** True when a stored file can be read back (used to prove a paper was really saved). */
   fileExists?: (userId: string, fileId: string) => Promise<boolean>;
   addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string }>, mapping: Array<{ fileName: string; candidateId: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
@@ -54,6 +56,7 @@ export const EXTERNAL_ACTOR = 'external-ai';
 export type ProposedQuestion = ModelMark;
 const EMPTY_MATCH: MatchResult = { elements: [], questions: {}, unassigned: [] };
 
+const READ_WAIT_MS = Number(process.env.MCP_READ_WAIT_MS ?? 45_000);
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const REG_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,39}$/;
 
@@ -146,7 +149,14 @@ export function createExternalMarking(deps: ExternalDeps) {
     const numberOf = new Map(scheme.questions.map((q) => [q.id, q.number]));
     const scripts = [];
     for (const sub of group) {
-      const doc = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null;
+      let doc = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null;
+      // A paper saved from the chat has not been read yet. Read it now (Makdive's own reader), so the transcript carries element ids the
+      // marks can cite and the pen marks land beside the right answers. If that takes too long, fall back to reading the page images.
+      if (!doc && deps.readScript) {
+        const got = await Promise.race([deps.readScript(userId, examId, sub.id).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), READ_WAIT_MS))]);
+        const fresh = got ? await load(userId, examId).then((x) => x.submissions.find((y) => y.id === sub.id)?.documentId).catch(() => undefined) : undefined;
+        if (fresh) doc = await deps.documents.get(userId, fresh).catch(() => null);
+      }
       if (!doc) { scripts.push({ registrationNumber: sub.candidateId, pages: sub.pages, readBy: 'you', transcript: null, how: `Makdive has not read this script. Call makdive_get_script_page for pages 1 to ${sub.pages} and read the handwriting yourself. You cannot cite element ids, so the lecturer will see these marks flagged for review. Anything you cannot read: answerFound true with a readingConcern, never a guess.` }); continue; }
       const match = matchAnswers(doc.result, doc.corrections, scheme);
       scripts.push({
@@ -233,7 +243,13 @@ export function createExternalMarking(deps: ExternalDeps) {
     const e = await load(userId, examId); requireConsent(e);
     if (!deps.requestExport) return fail('EXPORT_UNAVAILABLE', 'Marked papers cannot be built on this server.');
     const marked = Object.keys(e.results).length; if (!marked) fail('NOTHING_TO_EXPORT', 'No script has proposed marks yet.');
-    const withPaper = e.submissions.filter((s) => e.results[s.id] && s.documentId).length;
+    // Read any marked paper Makdive has not read yet, so its marks can be drawn beside the answers (a few at a time, within the call's time).
+    if (deps.readScript) {
+      const unread = e.submissions.filter((s) => e.results[s.id] && !s.documentId && !s.fromChat).slice(0, 6);
+      await Promise.race([Promise.all(unread.map((s) => deps.readScript!(userId, examId, s.id).catch(() => null))), new Promise((r) => setTimeout(r, READ_WAIT_MS))]);
+    }
+    const after = await load(userId, examId);
+    const withPaper = after.submissions.filter((s) => after.results[s.id] && s.documentId).length;
     const r = await deps.requestExport(userId, examId).catch((err: { message?: string }) => fail('EXPORT_FAILED', String(err?.message ?? 'The marked papers could not be started.').slice(0, 200)));
     return {
       started: true, alreadyUpToDate: r.fresh, scriptsMarked: marked, withPenMarksOnThePaper: withPaper,

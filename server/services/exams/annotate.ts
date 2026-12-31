@@ -1,4 +1,6 @@
 import sharp from 'sharp';
+import fontkit from '@pdf-lib/fontkit';
+import { PEN_FONT_TTF_BASE64 } from './penFont.js';
 import { LineCapStyle, PDFArray, PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import type { DocumentResult } from '../documents/pipeline.js';
 import { loadPages } from '../documents/pages.js';
@@ -152,6 +154,13 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
   const font = await out.embedFont(StandardFonts.Helvetica);
   const bold = await out.embedFont(StandardFonts.HelveticaBold);
   const italic = await out.embedFont(StandardFonts.HelveticaOblique);
+  // Words written on the paper (notes and corrections) use a handwriting face so they read as pen-written; the plain font is the fallback.
+  let pen: PDFFont = italic; let penScale = 1;
+  try { out.registerFontkit(fontkit); pen = await out.embedFont(Buffer.from(PEN_FONT_TTF_BASE64, 'base64'), { subset: true }); penScale = 1.3; } catch { pen = italic; penScale = 1; }
+  const writeWords = (page: PDFPage, text: string, o: { x: number; y: number; size: number; rotate: ReturnType<typeof degrees> }) => {
+    try { page.drawText(text, { ...o, size: Math.min(20, o.size * penScale), font: pen, color: RED }); }
+    catch { page.drawText(pdfSafe(text), { ...o, font: italic, color: RED }); }
+  };
   const pages = out.getPages();
   const layout = computeLayout(input.doc, input.result, input.summary);
   const summaryOnly = layout.items.filter((it) => it.kind === 'mark' && !it.placed && !it.hidden && it.label).map((it) => it.number!);
@@ -203,14 +212,14 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
       else page.drawRectangle({ ...r, color: YELLOW, opacity: 0.35 });
     } else if (it.kind === 'note') {
       const fs = Math.min(14, Math.max(8, (NOTE_CHAR / 0.5) * vs.width));
-      page.drawText(pdfSafe(it.text ?? ''), { ...at(it.fx, it.fy + (fs * 0.35) / vs.height), size: fs, font: italic, color: RED, rotate: degrees(rot) });
+      writeWords(page, pdfSafe(it.text ?? ''), { ...at(it.fx, it.fy + (fs * 0.35) / vs.height), size: fs, rotate: degrees(rot) });
     } else if (it.kind === 'stamp') {
       const size = Math.min(18, Math.max(8, SYMBOL * vs.width));
       for (const sym of it.symbols ?? []) drawSymbol(page, sym, at(it.fx, it.fy + size / vs.height).x, at(it.fx, it.fy + size / vs.height).y, size, rot);
     } else if (it.kind === 'correction' && input.corrections !== false) {
       const fs = Math.min(14, Math.max(8, (NOTE_CHAR / 0.5) * vs.width));
       const origin = at(it.fx, it.fy + (fs * 0.35) / vs.height);
-      page.drawText(pdfSafe(it.text ?? ''), { ...origin, size: fs, font: italic, color: RED, rotate: degrees(rot) });
+      writeWords(page, pdfSafe(it.text ?? ''), { ...origin, size: fs, rotate: degrees(rot) });
     } else if (it.kind === 'total') {
       const label = pdfSafe(it.label ?? '');
       const fs = Math.min(18, Math.max(9, 0.03 * vs.width));
@@ -256,7 +265,9 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
   for (const q of s.questions) {
     const rq = input.result.questions.find((x) => x.questionId === q.questionId);
     const fb = [rq?.override ? `Examiner override: ${rq.override.reason}` : '', rq?.ai?.feedback ?? '', rq?.ai?.lostMarks ? `Lost marks: ${rq.ai.lostMarks}` : '', rq?.ai?.correction && input.corrections !== false && (q.marks ?? 0) < q.maxMarks ? `Correction: ${rq.ai.correction}` : '', ...(input.released ? [] : q.flags.map((f) => `Check: ${f.detail}`))].filter(Boolean).join('\n');
-    const lines = wrap(fb || (q.marks === null ? 'Not marked yet.' : ''), font, 8, W - 2 * M - 120, 14);
+    // Each criterion: what it asked for, the marks it earned or lost, and why.
+    const steps = (rq?.ai?.criterionResults ?? []).flatMap((c) => wrap(`${c.awardedMarks >= c.maxMarks ? 'Earned' : c.awardedMarks <= 0 ? 'Lost' : 'Part'} ${c.awardedMarks}/${c.maxMarks}: ${c.rubric ?? c.criterionId}${c.reason ? ` - ${c.reason}` : ''}`, font, 8, W - 2 * M - 120, 14));
+    const lines = [...steps, ...wrap(fb || (q.marks === null ? 'Not marked yet.' : ''), font, 8, W - 2 * M - 120, 14)];
     ensure(16 + lines.length * 10);
     const color = q.outcome === 'full' ? GREEN : q.outcome === 'zero' ? RED : q.outcome === 'partial' ? AMBER : ORANGE;
     text(`Question ${q.number}`, M, 9.5, bold);

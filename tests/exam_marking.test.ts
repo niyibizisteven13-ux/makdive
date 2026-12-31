@@ -540,9 +540,9 @@ test('end to end: batch marking, failures isolated, package contents match the p
   cr.eachRow((row, i) => { if (i > 1) totals.set(String(row.getCell(1).value), (row.getCell(6).value as any).result); });
   assert.deepEqual(Object.fromEntries(totals), { C001: 5, C002: 3 }, 'workbook totals equal the persisted results');
 
-  // Marked PDFs keep the source pages and carry stable metadata; no extra summary page when every mark is on the script.
+  // Marked PDFs keep the source pages, carry stable metadata, and always end with a marking summary page (marks earned and lost, feedback).
   const marked = await PDFDocument.load(await zip.file('examination-results/candidates/C002_marked.pdf')!.async('nodebuffer'));
-  assert.equal(marked.getPageCount(), 1);
+  assert.equal(marked.getPageCount(), 2, 'the scanned page plus the marking summary');
   assert.equal(marked.getPage(0).getRotation().angle, 90, 'source page rotation preserved');
   assert.match(marked.getSubject()!, new RegExp(`run ${run.id}; revision ${done.resultRevision}`));
   assert.ok(!set.problems.some((p) => p.startsWith('C001')), 'C001 marks were placed on the page');

@@ -15,6 +15,8 @@ export interface PipelineDeps {
   startMarking: (userId: string, examId: string, opts: { submissionIds: string[] }) => Promise<unknown>;
   requestExport: (userId: string, examId: string) => Promise<unknown>;
   syncRecords: (userId: string, examId: string) => Promise<unknown>;
+  /** Reads a script's handwriting (so marks can be drawn beside the answers). Optional: without it nothing is read ahead of time. */
+  readScript?: (userId: string, examId: string, submissionId: string) => Promise<unknown>;
   log?: (msg: string, meta?: Record<string, unknown>) => void;
   /** Wait before acting after the last change, so a burst of changes is handled once. */
   settleMs?: number;
@@ -29,6 +31,7 @@ export function createAutoPipeline(deps: PipelineDeps) {
   const settle = deps.settleMs ?? 2500, quiet = deps.exportQuietMs ?? 8000;
   const timers = new Map<string, NodeJS.Timeout>(); const running = new Set<string>(); const again = new Set<string>();
   const exportTried = new Map<string, number>();
+  const readTried = new Set<string>();
   const key = (u: string, e: string) => `${u}:${e}`;
 
   function schedule(userId: string, examId: string, delay = settle) {
@@ -49,6 +52,12 @@ export function createAutoPipeline(deps: PipelineDeps) {
       if (deps.autoMark !== false && confirmed && !active) {
         const waiting = exam.submissions.filter((s) => s.state === 'queued' && !exam.results[s.id] && !s.fromChat && s.via !== 'ai_app' && s.fileId).map((s) => s.id);
         if (waiting.length) await deps.startMarking(userId, examId, { submissionIds: waiting }).catch((e) => deps.log?.('[pipeline] marking did not start', { code: (e as { code?: string })?.code }));
+      }
+
+      // Read papers that arrived from an AI app right away, so the AI app gets a transcript with element ids to cite and the pen marks land beside answers.
+      if (deps.readScript) {
+        const unread = exam.submissions.filter((s) => !s.documentId && !s.fromChat && s.fileId && (s.via === 'ai_app' || confirmed) && !readTried.has(s.id)).slice(0, 3);
+        for (const s of unread) { readTried.add(s.id); await deps.readScript(userId, examId, s.id).catch((e) => deps.log?.('[pipeline] reading failed', { code: (e as { code?: string })?.code })); }
       }
 
       const fresh = await deps.exams.get(examId, userId); if (!fresh) return;

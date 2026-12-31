@@ -84,6 +84,7 @@ export const externalMarking = createExternalMarking({
   createExam: async (u, input) => { const e = await examService.createExam(u, input); return { id: e.id, title: e.title, passPercent: e.passPercent }; },
   setScheme: async (u, e, scheme) => { const v = await examService.setSchemeJson(u, e, scheme, { confirm: false }); return { version: v.version, status: v.status, errors: v.errors, warnings: v.warnings }; },
   confirmScheme: async (u, e) => { const v = await examService.confirmScheme(u, e); return { version: v.version, status: v.status }; },
+  readScript: async (u, e, sid) => { const d = await examService.readScript(u, e, sid); return d ? { id: d.id } : null; },
   fileExists: async (u, id) => { await fileStore.read(id, u); return true; },
   addScripts: async (u, e, files, mapping) => { const r = await examService.addSubmissions(u, e, files, mapping); return { accepted: r.accepted, rejected: r.rejected as any }; },
   reviewUrl: (e) => `${publicUrl()}/exams/${encodeURIComponent(e)}`,
@@ -103,7 +104,7 @@ export async function startRuntime(): Promise<void> {
     const pipeline = createAutoPipeline({
       exams: examStore, autoMark: !/^(off|false|0)$/i.test(process.env.AUTO_MARK ?? ''),
       startMarking: (u, e, o) => examService.startMarking(u, e, o), requestExport: (u, e) => examService.requestExport(u, e),
-      syncRecords: (u, e) => records.syncExam(u, e), log: (m, meta) => logger.info(m, meta),
+      syncRecords: (u, e) => records.syncExam(u, e), readScript: (u, e, sid) => examService.readScript(u, e, sid), log: (m, meta) => logger.info(m, meta),
     });
     examStore.onWrite = (rec) => pipeline.schedule(rec.ownerId, rec.id);
   }
