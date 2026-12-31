@@ -39,38 +39,37 @@ function sheet(seed: number, total: string, mood: 'good' | 'mixed' | 'weak', cls
 <ellipse cx="258" cy="36" rx="27" ry="16"/><text x="258" y="41.5" text-anchor="middle" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="${red}" stroke="none">${total}</text></g></svg></div>`;
 }
 
-/** Positions are in vw/% of the first screen; each sheet has its own tilt, depth and float timing. */
-const SHEETS: Array<[number, string, 'good' | 'mixed' | 'weak', string, string, 'l' | 'r']> = [
-  // left pile
-  [11, '2/5', 'weak', 'far', 'left:-4vw;bottom:-1%;--r:-17deg;--d:0s;--f:7.4s', 'l'],
-  [23, '4/5', 'good', 'mid', 'left:2vw;bottom:3%;--r:-9deg;--d:.12s;--f:8.6s', 'l'],
-  [37, '3/5', 'mixed', 'near', 'left:8.8vw;bottom:7%;--r:-3deg;--d:.24s;--f:6.8s', 'l'],
-  [52, '5/5', 'good', 'near', 'left:15vw;bottom:1.5%;--r:7deg;--d:.36s;--f:9.2s', 'l'],
-  // right pile
-  [68, '4/5', 'good', 'near', 'right:15vw;bottom:2%;--r:-7deg;--d:.18s;--f:8.1s', 'r'],
-  [79, '1/5', 'weak', 'near', 'right:8.8vw;bottom:7%;--r:3deg;--d:.3s;--f:7.2s', 'r'],
-  [86, '3/5', 'mixed', 'mid', 'right:2vw;bottom:3%;--r:10deg;--d:.42s;--f:9.4s', 'r'],
-  [97, '5/5', 'good', 'far', 'right:-4vw;bottom:-1%;--r:18deg;--d:.06s;--f:7.9s', 'r'],
-];
+/** One packed pile in front of the lecturer: many leaves with their edges showing, and two marked sheets on top. */
+const LEAVES = 22;
+function leaf(i: number): string {
+  const r = rng(300 + i); const depth = LEAVES - 1 - i; // 0 = the leaf just under the marked sheets
+  const dx = -depth * 1.55 + (r() - .5) * 3.2, dy = depth * 2.2 + (r() - .5) * 1.6, rot = (r() - .5) * 3.2;
+  const tone = 250 - Math.round(depth * 1.4 + r() * 7);
+  return `<i class="leaf" style="transform:translate(${f(dx)}px,${f(dy)}px) rotate(${f(rot)}deg);background:linear-gradient(135deg,rgb(${tone},${tone - 2},${tone - 9}),rgb(${tone - 26},${tone - 28},${tone - 40}));box-shadow:inset 0 -1px 0 rgba(60,50,30,.28),inset 1px 0 0 rgba(60,50,30,.2)"></i>`;
+}
 
 export const DESK_CSS = `
 .desk{display:none}
 @media(min-width:1180px){
 .desk{display:block;position:absolute;left:0;right:0;top:0;height:min(100%,max(780px,100vh));overflow:hidden;pointer-events:none;z-index:0}
 .desk svg.defs{position:absolute;width:0;height:0}
-.desk .sheet{position:absolute;width:clamp(160px,16.5vw,270px);aspect-ratio:3/4;transform:rotate(var(--r));animation:deskIn 1.15s var(--d) cubic-bezier(.2,.7,.2,1) both;filter:drop-shadow(0 22px 26px rgba(0,0,0,.6)) drop-shadow(0 3px 5px rgba(0,0,0,.45))}
-.desk .sheet svg{display:block;width:100%;height:100%;animation:deskFloat var(--f) ease-in-out infinite alternate;animation-delay:var(--d)}
-.desk .sheet.far{filter:blur(1.6px) brightness(.62) drop-shadow(0 18px 22px rgba(0,0,0,.6));width:clamp(140px,14vw,230px)}
-.desk .sheet.mid{filter:brightness(.82) drop-shadow(0 20px 24px rgba(0,0,0,.6))}
+.desk .pile{position:absolute;right:2.8vw;bottom:-1.5%;width:clamp(230px,25vw,390px);aspect-ratio:3/4;transform:rotate(-2.2deg);transform-origin:50% 100%;animation:pileIn 1.25s .15s cubic-bezier(.2,.7,.2,1) both;filter:drop-shadow(0 30px 34px rgba(0,0,0,.65)) drop-shadow(0 4px 6px rgba(0,0,0,.5))}
+.desk .pile .leaf{position:absolute;inset:0;border-radius:3px;display:block}
+.desk .pile .sheet{position:absolute;inset:0}
+.desk .pile .sheet svg{display:block;width:100%;height:100%}
+.desk .pile .sheet.under{transform:translate(-30px,-16px) rotate(-4deg)}
+.desk .pile .sheet.mid{transform:translate(16px,-9px) rotate(2.6deg)}
+.desk .pile .sheet.top{transform:rotate(.9deg);animation:pileSettle 9s ease-in-out infinite alternate}
 .desk .m{fill:none;stroke-dasharray:1;stroke-dashoffset:1;animation:deskInk 11s ease-in-out infinite}
 }
-@keyframes deskIn{from{opacity:0;transform:translateY(90px) rotate(calc(var(--r) + 7deg))}to{opacity:1;transform:rotate(var(--r))}}
-@keyframes deskFloat{from{transform:translateY(0)}to{transform:translateY(-9px)}}
+@keyframes pileIn{from{opacity:0;transform:translateY(110px) rotate(3deg)}to{opacity:1;transform:rotate(-2.2deg)}}
+@keyframes pileSettle{from{transform:rotate(.9deg) translateY(0)}to{transform:rotate(.5deg) translateY(-4px)}}
 @keyframes deskInk{0%,6%{stroke-dashoffset:1}18%,80%{stroke-dashoffset:0}92%,100%{stroke-dashoffset:-1}}
-@media(prefers-reduced-motion:reduce){.desk .sheet,.desk .sheet svg,.desk .m{animation:none!important}.desk .m{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:reduce){.desk .pile,.desk .pile .sheet,.desk .m{animation:none!important}.desk .m{stroke-dashoffset:0}}
 `;
 
 export function deskHtml(): string {
   const defs = `<svg class="defs" aria-hidden="true"><defs><linearGradient id="sh" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#8a7f60" stop-opacity=".16"/></linearGradient></defs></svg>`;
-  return `<div class="desk" aria-hidden="true">${defs}${SHEETS.map(([seed, total, mood, cls, style, side]) => sheet(seed, total, mood, cls, style, side)).join('')}</div>`;
+  const leaves = Array.from({ length: LEAVES }, (_, i) => leaf(i)).join('');
+  return `<div class="desk" aria-hidden="true">${defs}<div class="pile">${leaves}${sheet(23, '2/5', 'weak', 'under', '', 'r')}${sheet(37, '3/5', 'mixed', 'mid', '', 'r')}${sheet(52, '4/5', 'good', 'top', '', 'r')}</div></div>`;
 }
