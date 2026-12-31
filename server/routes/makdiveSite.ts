@@ -160,13 +160,15 @@ export const PRIVACY = legal('Privacy', `<h1>Privacy</h1><p class="up">Last upda
 <h2>What we keep</h2><ul>
 <li><b>Your account:</b> your email address and name, while your account exists.</li>
 <li><b>Your exams:</b> the question paper, the marking scheme, the scripts you add, the marks, your corrections and the marked papers.</li>
+<li><b>Student records:</b> when you approve marks, each student&rsquo;s registration number, the name if you add one, the marks per question, the total and grade, and a copy of the paper as attached and a copy marked in pen.</li>
 <li><b>Your notebooks:</b> the sources you add and the notes you save.</li></ul>
 <h2>How long</h2><ul>
 <li>Exams and everything in them are deleted 30 days after the last change to the exam.</li>
+<li>Student records are kept for up to five years after their last change, or until you delete them. You can delete one exam from a student&rsquo;s record, or the whole record, at any time.</li>
 <li>Notebooks are kept for up to five years after the last change.</li>
 <li>A link for uploading scripts or notebook files stops working after two hours.</li></ul>
 <h2>AI</h2><p>Makdive uses AI models to read and mark scripts, so the content of a script is sent to those models to do that. If you connect your own Claude or ChatGPT, that AI works on your own plan and is given registration numbers, not student names. Marks from an AI are proposals; you check and approve them.</p>
-<h2>Who sees it</h2><p>Your exams and notebooks are private to your account. We do not sell your data, and we do not show other people your students&rsquo; work.</p>
+<h2>Who sees it</h2><p>Your exams and notebooks are private to your account. We do not sell your data, and we do not show other people your students&rsquo; work. You are responsible for having the right to keep your students&rsquo; papers and for telling them how long you keep them.</p>
 <h2>Cookies</h2><p>We use a sign-in cookie to keep you signed in. We do not use advertising cookies.</p>`);
 
 export const TERMS = legal('Terms', `<h1>Terms</h1><p class="up">Last updated 31 December 2026. Makdive is in early access.</p>

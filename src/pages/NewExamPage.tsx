@@ -51,6 +51,7 @@ export default function NewExamPage() {
   const [step, setStep] = useState<Step>('details');
   const [examId, setExamId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
+  const [course, setCourse] = useState('');
   const [pass, setPass] = useState('50');
   const [scheme, setScheme] = useState<Scheme>(null);
   const [mode, setMode] = useState<'files' | 'draft'>('files');
@@ -90,7 +91,7 @@ export default function NewExamPage() {
     const p = Number(pass);
     if (!title.trim()) throw new Error('Give the exam a name.');
     if (!Number.isFinite(p) || p < 0 || p > 100) throw new Error('The pass mark is a percentage from 0 to 100.');
-    const j = await json<{ examId: string }>(await api('', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: title.trim(), passPercent: p }) }));
+    const j = await json<{ examId: string }>(await api('', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: title.trim(), ...(course.trim() ? { course: course.trim() } : {}), passPercent: p }) }));
     setExamId(j.examId); setStep('scheme');
   });
 
@@ -150,6 +151,7 @@ export default function NewExamPage() {
         {step === 'details' && (
           <div className="space-y-4">
             <div><label htmlFor="t" className="mb-1 block text-[13px] text-neutral-400">Name</label><input id="t" className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Microeconomics final, Group A" maxLength={200} autoFocus /></div>
+            <div><label htmlFor="c" className="mb-1 block text-[13px] text-neutral-400">Course (optional)</label><input id="c" className={inputCls} value={course} onChange={(e) => setCourse(e.target.value)} placeholder="ECON 201" maxLength={100} /></div>
             <div><label htmlFor="p" className="mb-1 block text-[13px] text-neutral-400">Pass mark (%)</label><input id="p" className={inputCls} inputMode="numeric" value={pass} onChange={(e) => setPass(e.target.value.replace(/[^\d.]/g, ''))} /></div>
             <button className={`${BTN} w-full`} disabled={!!busy} onClick={createExam}>{busy === 'create' ? 'Creating…' : 'Continue'}</button>
           </div>

@@ -246,6 +246,8 @@ export const DEFAULT_PREFERENCES: MarkingPreferences = { credit: 'partial', corr
 
 export interface ExamRecord extends OwnedRecord {
   title: string;
+  /** The course this exam belongs to (for example "ECON 201"), shown on student records. */
+  course?: string;
   passPercent: number;
   questionPaper: { fileId: string; name: string; documentId?: string } | null;
   schemes: SchemeVersion[];

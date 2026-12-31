@@ -184,11 +184,11 @@ export function createExamService(deps: ExamDeps) {
   const confirmedScheme = (e: ExamRecord) => [...e.schemes].reverse().find((s) => s.status === 'confirmed') ?? null;
 
   // ── Exams ───────────────────────────────────────────────────────────────
-  async function createExam(userId: string, input: { title?: string; passPercent?: number } = {}): Promise<ExamRecord> {
+  async function createExam(userId: string, input: { title?: string; course?: string; passPercent?: number } = {}): Promise<ExamRecord> {
     const passPercent = input.passPercent ?? 50;
     if (!(passPercent >= 0 && passPercent <= 100)) throw new ExamInputError('INVALID_REQUEST', 'passPercent must be between 0 and 100.');
     return deps.store.create(userId, {
-      title: (input.title ?? 'Examination').trim().slice(0, 200) || 'Examination', passPercent, questionPaper: null, schemes: [], submissions: [], runs: [],
+      title: (input.title ?? 'Examination').trim().slice(0, 200) || 'Examination', ...(input.course?.trim() ? { course: input.course.trim().slice(0, 100) } : {}), passPercent, questionPaper: null, schemes: [], submissions: [], runs: [],
       results: {}, resultRevision: 0, audit: [], artifacts: [],
     } as Omit<ExamRecord, keyof OwnedRecord>);
   }

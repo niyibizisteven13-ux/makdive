@@ -16,6 +16,9 @@ import { markingAllowance, addScriptsMarked } from './services/usageLimit.js';
 import { JobError } from './services/ai/jobs/fileJobQueue.js';
 import { createNotebooks, type NotebookRecord } from './services/notebooks/service.js';
 import { signUploadLink } from './services/exams/uploadLink.js';
+import { createRecords, type StudentRecord } from './services/records/service.js';
+import { FileStore } from './services/ai/files/FileStore.js';
+import { isReleased } from './services/exams/service.js';
 import { getFileUrlSecret } from './auth/secrets.js';
 import { isPrimary } from './utils/cluster.js';
 import logger from './utils/logger.js';
@@ -55,6 +58,18 @@ export const examService = createExamService({
   segmentBudgetMs: num(process.env.EXAM_SEGMENT_BUDGET_MS, 8 * 60 * 1000),
 });
 
+/**
+ * Student records outlive the exam: kept 5 years after the last change (RECORDS_RETENTION_DAYS), or until the lecturer deletes them.
+ * The privacy page states this period; change both together.
+ */
+const RECORDS_RETENTION_MS = num(process.env.RECORDS_RETENTION_DAYS, 5 * 365) * 24 * 60 * 60 * 1000;
+export const recordStore = new OwnedRecordStore<StudentRecord>(process.env.RECORDS_DIR ?? './data/records', RECORDS_RETENTION_MS);
+const recordFiles = new FileStore({ dir: process.env.RECORD_FILES_DIR ?? './data/record-files', secret: getFileUrlSecret(), defaultTtlMs: RECORDS_RETENTION_MS, maxFileBytes: num(process.env.MAX_UPLOAD_MB, 200) * 1024 * 1024 });
+export const records = createRecords({
+  store: recordStore, files: recordFiles, exams: examStore, retentionMs: RECORDS_RETENTION_MS, isReleased, summaries: (e) => examService.summaries(e),
+  readExamFile: async (userId, id) => { const f = await fileStore.read(id, userId); return { data: f.data, mime: f.meta.mime, name: f.meta.name }; },
+});
+
 /** Notebooks: a person's sources, passages and cited notes (kept five years after the last change). */
 export const notebookStore = new OwnedRecordStore<NotebookRecord>(process.env.NOTEBOOKS_DIR ?? './data/notebooks', 5 * 365 * 24 * 60 * 60 * 1000);
 export const notebooks = createNotebooks({ store: notebookStore });
@@ -82,6 +97,7 @@ export async function startRuntime(): Promise<void> {
     try {
       const none = async () => 0 as number;
       const [jobs, files, documents, exams] = await Promise.all([fileJobQueue.purgeExpired(), shared ? fileStore.purgeExpired() : none(), shared ? documentStore.purgeExpired() : none(), shared ? examStore.purgeExpired() : none()]);
+      if (shared) { await recordFiles.purgeExpired().catch(() => 0); await recordStore.purgeExpired().catch(() => 0); }
       if (jobs.length || files || documents || exams) logger.info('[cleanup] expired items removed', { jobs: jobs.length, files, documents, exams });
     } catch (err) { logger.warn('[cleanup] sweep failed', { errorType: (err as Error)?.name }); }
   };

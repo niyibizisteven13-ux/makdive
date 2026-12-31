@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { FileStoreError } from '../services/ai/files/FileStore.js';
 import { FileJobQueue, JobError } from '../services/ai/jobs/fileJobQueue.js';
 import { fileJobQueue } from '../ai.js';
-import { examService, externalMarking, notebooks } from '../runtime.js';
+import { examService, externalMarking, notebooks, records } from '../runtime.js';
 import { NotebookError } from '../services/notebooks/service.js';
 import { ExamInputError, parseManifest, type CandidateMapping } from '../services/exams/service.js';
 import logger from '../utils/logger.js';
@@ -130,7 +130,7 @@ examsRouter.get('/limits', (_req, res) => res.json(markingLimits));
 
 examsRouter.post('/', async (req, res) => {
   try {
-    const body = z.object({ title: z.string().trim().min(1).max(200).optional(), passPercent: z.number().min(0).max(100).optional() }).strict().parse(req.body ?? {});
+    const body = z.object({ title: z.string().trim().min(1).max(200).optional(), course: z.string().trim().max(100).optional(), passPercent: z.number().min(0).max(100).optional() }).strict().parse(req.body ?? {});
     const exam = await examService.createExam(userIdOf(req), body);
     res.status(201).json({ examId: exam.id, title: exam.title, passPercent: exam.passPercent, requestId: rid(req) });
   } catch (err) { fail(req, res, err); }
@@ -448,6 +448,14 @@ examsRouter.post('/:examId/release', async (req, res) => {
     const out = await examService.release(userIdOf(req), req.params.examId, body.all ? 'all' : body.submissionIds!);
     // Regenerate the marked PDFs without the draft label.
     const exp = out.released.length ? await examService.requestExport(userIdOf(req), req.params.examId) : null;
+    // Approving saves each student's record: marks, grade, the original paper and (once the export is ready) the marked paper.
+    if (out.released.length) {
+      const uid = userIdOf(req), examId = req.params.examId;
+      const sync = () => records.syncExam(uid, examId).catch((e) => logger.warn('[records] save failed', { errorType: (e as Error)?.name }));
+      await sync();
+      const jobId = exp?.job?.id;
+      if (jobId) void (async () => { for (let i = 0; i < 90; i++) { await new Promise((r) => setTimeout(r, 4000)); const j = await fileJobQueue.get(jobId, uid).catch(() => null); if (!j || ['completed', 'failed', 'cancelled'].includes(j.status)) break; } await sync(); })();
+    }
     res.json({ released: out.released, skipped: out.skipped, resultRevision: out.exam.resultRevision, exportJobId: exp?.job?.id ?? null, requestId: rid(req) });
   } catch (err) { fail(req, res, err); }
 });

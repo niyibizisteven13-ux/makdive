@@ -1,0 +1,273 @@
+import { createHash } from 'node:crypto';
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import type { OwnedRecord, OwnedRecordStore } from '../storage/ownedRecordStore.js';
+import type { FileStore } from '../ai/files/FileStore.js';
+import type { ExamRecord, CandidateResult } from '../exams/types.js';
+import type { CandidateSummary } from '../exams/results.js';
+
+/**
+ * Student examination records. When a lecturer approves (releases) marks, Makdive saves, per student: the marks per question, total,
+ * grade, and a copy of the original paper and of the paper marked in pen. These outlive the exam itself (which is cleared after 30
+ * days), so a student's page keeps their whole history. Everything is owner-scoped and can be deleted by the lecturer.
+ */
+export interface RecordQuestion { number: string; marks: number | null; maxMarks: number }
+export interface RecordEntry {
+  entryId: string; examId: string; submissionId: string; examTitle: string; course: string | null; examDate: string; releasedAt: string;
+  total: number; maxTotal: number; percent: number; grade: string; passed: boolean | null; passPercent: number;
+  questions: RecordQuestion[];
+  /** 'scan' when Makdive holds the paper, 'chat' when it was marked in an AI chat from photos Makdive never received. */
+  source: 'scan' | 'chat';
+  /** The result version this entry was saved from (changes when a mark changes and is released again). */
+  stamp: string;
+  files: { originalId?: string; originalName?: string; originalMime?: string; markedId?: string; markedStamp?: string };
+}
+export interface StudentRecord extends OwnedRecord { registrationNumber: string; name?: string | null; entries: RecordEntry[] }
+
+export interface RecordsDeps {
+  store: OwnedRecordStore<StudentRecord>;
+  /** A file store that keeps files for years (the records' own). */
+  files: FileStore;
+  exams: OwnedRecordStore<ExamRecord>;
+  readExamFile: (userId: string, fileId: string) => Promise<{ data: Buffer; mime: string; name: string }>;
+  summaries: (e: ExamRecord) => { list: CandidateSummary[] };
+  isReleased: (r: CandidateResult | undefined) => boolean;
+  retentionMs: number;
+}
+
+export class RecordsError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }
+
+export const normalizeReg = (raw: string) => raw.trim().toUpperCase().replace(/\s+/g, '');
+
+/** The grade for a percentage. A to C are fixed bands; D starts at the exam's pass mark (never above 60); below it is F. */
+export function gradeFor(percent: number, passPercent: number): string {
+  if (percent >= 80) return 'A';
+  if (percent >= 70) return 'B';
+  if (percent >= 60) return 'C';
+  return percent >= Math.min(passPercent, 60) ? 'D' : 'F';
+}
+
+/** One record per account and registration number, found without a search (the id is a hash). */
+export function recordId(userId: string, reg: string): string {
+  const h = createHash('sha256').update(`${userId}\u0000${normalizeReg(reg)}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Helvetica can only draw Latin-1: anything else would stop the PDF, so it is shown as a question mark. */
+const latin = (s: string) => String(s ?? '').replace(/[^\x20-\x7E\u00A0-\u00FF]/g, '?');
+
+export function createRecords(deps: RecordsDeps) {
+  const queues = new Map<string, Promise<unknown>>();
+  /** One save at a time per account, so two approvals at once cannot overwrite each other's records. */
+  const serial = <T>(userId: string, f: () => Promise<T>): Promise<T> => {
+    const run = (queues.get(userId) ?? Promise.resolve()).catch(() => undefined).then(f);
+    queues.set(userId, run); run.finally(() => { if (queues.get(userId) === run) queues.delete(userId); }).catch(() => undefined);
+    return run;
+  };
+  const ttl = deps.retentionMs;
+
+  async function getRecord(userId: string, reg: string): Promise<StudentRecord | null> {
+    return deps.store.get(recordId(userId, reg), userId);
+  }
+
+  async function putFile(userId: string, name: string, mime: string, data: Buffer) {
+    const kind = mime === 'application/pdf' ? 'pdf' : mime.startsWith('image/') ? 'image' : 'document';
+    return deps.files.put({ userId, name: name.slice(0, 160), mime, kind, data, ttlMs: ttl });
+  }
+  const dropFile = (userId: string, id?: string) => (id ? deps.files.delete(id, userId).catch(() => undefined) : Promise.resolve());
+
+  /**
+   * Saves (or refreshes) the records of every student whose marks in this exam are released. Safe to run again: unchanged entries and
+   * files are kept, a changed mark replaces the old entry and its marked paper. Returns how many entries were saved or updated.
+   */
+  function syncExam(userId: string, examId: string): Promise<{ saved: number; withMarkedPaper: number }> {
+    return serial(userId, async () => {
+      const exam = await deps.exams.get(examId, userId);
+      if (!exam) throw new RecordsError('NOT_FOUND', 'No such examination.', 404);
+      const { list } = deps.summaries(exam);
+      const set = [...exam.artifacts].reverse().find((a) => a.status === 'ready');
+      let saved = 0, withMarked = 0;
+      for (const s of list) {
+        const res = exam.results[s.submissionId];
+        const sub = exam.submissions.find((x) => x.id === s.submissionId);
+        if (!res || !sub || !deps.isReleased(res)) continue;
+        const reg = normalizeReg(s.candidateId); if (!reg) continue;
+        const rec = (await getRecord(userId, reg)) ?? null;
+        const entries = rec?.entries ? [...rec.entries] : [];
+        const key = `${exam.id}:${sub.id}`;
+        const at = entries.findIndex((e) => e.entryId === key);
+        const prev = at >= 0 ? entries[at] : undefined;
+        const files: RecordEntry['files'] = { ...(prev?.files ?? {}) };
+        const changed = !prev || prev.stamp !== res.updatedAt;
+
+        // The paper as attached. Photos taken in a chat were never sent to Makdive, so those entries hold marks only.
+        if (!sub.fromChat && (!files.originalId || changed)) {
+          try {
+            const f = await deps.readExamFile(userId, sub.fileId);
+            const meta = await putFile(userId, sub.fileName || f.name, f.mime, f.data);
+            await dropFile(userId, files.originalId);
+            Object.assign(files, { originalId: meta.id, originalName: meta.name, originalMime: meta.mime });
+          } catch { /* the upload may already have expired: keep what we had */ }
+        }
+        // The paper marked in pen, drawn as released (the export stamps released papers).
+        const markedId = set?.candidatePdfs[sub.id]; const markedStamp = set?.candidatePdfStamps[sub.id];
+        if (markedId && markedStamp && /\|released/.test(markedStamp) && files.markedStamp !== markedStamp) {
+          try {
+            const f = await deps.readExamFile(userId, markedId);
+            const meta = await putFile(userId, `${reg}-marked.pdf`, 'application/pdf', f.data);
+            await dropFile(userId, files.markedId);
+            Object.assign(files, { markedId: meta.id, markedStamp });
+          } catch { /* the export may not be ready yet: a later sync adds it */ }
+        }
+        if (files.markedId) withMarked++;
+
+        const entry: RecordEntry = {
+          entryId: key, examId: exam.id, submissionId: sub.id, examTitle: exam.title, course: exam.course ?? null,
+          examDate: exam.createdAt, releasedAt: res.released!.at, total: s.total, maxTotal: s.maxTotal, percent: Math.round(s.percent * 10) / 10,
+          grade: gradeFor(s.percent, exam.passPercent), passed: s.passed, passPercent: exam.passPercent,
+          questions: s.questions.map((q) => ({ number: q.number, marks: q.marks, maxMarks: q.maxMarks })),
+          source: sub.fromChat ? 'chat' : 'scan', stamp: res.updatedAt, files,
+        };
+        if (at >= 0) entries[at] = entry; else entries.push(entry);
+        entries.sort((a, b) => b.releasedAt.localeCompare(a.releasedAt));
+        const name = rec?.name || sub.candidateName || null;
+        await deps.store.put(recordId(userId, reg), userId, { registrationNumber: reg, name, entries });
+        if (changed || !prev) saved++;
+      }
+      return { saved, withMarkedPaper: withMarked };
+    });
+  }
+
+  async function search(userId: string, q: string) {
+    const needle = q.trim().toLowerCase();
+    const all = await deps.store.list(userId, 5000);
+    const rows = all.filter((r) => !needle || r.registrationNumber.toLowerCase().includes(needle) || (r.name ?? '').toLowerCase().includes(needle))
+      .map((r) => { const last = r.entries[0]; return { registrationNumber: r.registrationNumber, name: r.name ?? null, exams: r.entries.length, lastExam: last?.examTitle ?? null, lastPercent: last?.percent ?? null, lastGrade: last?.grade ?? null, updatedAt: r.updatedAt }; });
+    // An exact registration number first, then those that start with it, then the rest.
+    const rank = (reg: string) => (reg.toLowerCase() === needle ? 0 : reg.toLowerCase().startsWith(needle) ? 1 : 2);
+    return rows.sort((a, b) => rank(a.registrationNumber) - rank(b.registrationNumber) || a.registrationNumber.localeCompare(b.registrationNumber)).slice(0, 200);
+  }
+
+  async function student(userId: string, reg: string) {
+    const r = await getRecord(userId, reg);
+    if (!r) throw new RecordsError('NOT_FOUND', 'No record for this registration number.', 404);
+    const entries = r.entries.map(({ files, ...e }) => ({ ...e, hasOriginal: !!files.originalId, hasMarked: !!files.markedId, originalMime: files.originalMime ?? null }));
+    const avg = entries.length ? Math.round((entries.reduce((a, e) => a + e.percent, 0) / entries.length) * 10) / 10 : null;
+    return { registrationNumber: r.registrationNumber, name: r.name ?? null, average: avg, entries };
+  }
+
+  async function setName(userId: string, reg: string, name: string | null) {
+    return serial(userId, async () => {
+      const r = await getRecord(userId, reg); if (!r) throw new RecordsError('NOT_FOUND', 'No record for this registration number.', 404);
+      const clean = name?.trim().slice(0, 120) || null;
+      await deps.store.put(r.id, userId, { registrationNumber: r.registrationNumber, name: clean, entries: r.entries });
+      return { registrationNumber: r.registrationNumber, name: clean };
+    });
+  }
+
+  /** The stored paper (original or marked) of one entry, for viewing or download. */
+  async function paper(userId: string, reg: string, entryId: string, which: 'original' | 'marked') {
+    const r = await getRecord(userId, reg);
+    const e = r?.entries.find((x) => x.entryId === entryId);
+    const id = which === 'original' ? e?.files.originalId : e?.files.markedId;
+    if (!r || !e || !id) throw new RecordsError('NOT_FOUND', which === 'original' ? 'The original paper was not stored (marked in a chat from photos).' : 'The marked paper is not ready yet.', 404);
+    const f = await deps.files.read(id, userId).catch(() => null);
+    if (!f) throw new RecordsError('NOT_FOUND', 'This file is no longer available.', 404);
+    const safe = `${r.registrationNumber}-${e.examTitle}-${which}`.replace(/[^\w.\-]+/g, '_').slice(0, 100);
+    return { data: f.data, mime: f.meta.mime, filename: `${safe}.${f.meta.mime === 'application/pdf' ? 'pdf' : (f.meta.mime.split('/')[1] || 'bin')}` };
+  }
+
+  async function removeEntryFiles(userId: string, e: RecordEntry) { await dropFile(userId, e.files.originalId); await dropFile(userId, e.files.markedId); }
+
+  async function deleteStudent(userId: string, reg: string) {
+    return serial(userId, async () => {
+      const r = await getRecord(userId, reg); if (!r) return false;
+      for (const e of r.entries) await removeEntryFiles(userId, e);
+      return deps.store.delete(r.id, userId);
+    });
+  }
+  async function deleteEntry(userId: string, reg: string, entryId: string) {
+    return serial(userId, async () => {
+      const r = await getRecord(userId, reg); const e = r?.entries.find((x) => x.entryId === entryId); if (!r || !e) return false;
+      await removeEntryFiles(userId, e);
+      const rest = r.entries.filter((x) => x.entryId !== entryId);
+      if (!rest.length) return deps.store.delete(r.id, userId);
+      await deps.store.put(r.id, userId, { registrationNumber: r.registrationNumber, name: r.name ?? null, entries: rest }); return true;
+    });
+  }
+
+  /** Exams that have records, for the class export. */
+  async function examsWithRecords(userId: string) {
+    const all = await deps.store.list(userId, 5000); const by = new Map<string, { examId: string; title: string; course: string | null; date: string; students: number }>();
+    for (const r of all) for (const e of r.entries) { const x = by.get(e.examId) ?? { examId: e.examId, title: e.examTitle, course: e.course, date: e.examDate, students: 0 }; x.students++; by.set(e.examId, x); }
+    return [...by.values()].sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  // ── PDFs ────────────────────────────────────────────────────────────────
+  async function fonts(doc: PDFDocument) { return { f: await doc.embedFont(StandardFonts.Helvetica), b: await doc.embedFont(StandardFonts.HelveticaBold) }; }
+  const text = (p: PDFPage, s: string, x: number, y: number, size: number, font: PDFFont, color = rgb(0.1, 0.1, 0.12)) => p.drawText(latin(s), { x, y, size, font, color });
+  const fit = (str: string, font: PDFFont, size: number, width: number) => { let t = latin(str); if (font.widthOfTextAtSize(t, size) <= width) return t; while (t.length > 1 && font.widthOfTextAtSize(`${t}...`, size) > width) t = t.slice(0, -1); return `${t}...`; };
+
+  /** A student's results as one PDF: who, and every exam with its marks per question, total and grade. */
+  async function studentPdf(userId: string, reg: string): Promise<Buffer> {
+    const r = await getRecord(userId, reg); if (!r) throw new RecordsError('NOT_FOUND', 'No record for this registration number.', 404);
+    const doc = await PDFDocument.create(); const { f, b } = await fonts(doc);
+    doc.setTitle(`Results ${r.registrationNumber}`); doc.setProducer('Makdive'); doc.setCreator('Makdive');
+    let page = doc.addPage([595, 842]); let y = 790; const M = 48;
+    const need = (h: number) => { if (y - h < 56) { page = doc.addPage([595, 842]); y = 790; } };
+    text(page, 'makdive', M, y, 13, b); text(page, 'Examination results', M, y - 34, 22, b); y -= 62;
+    text(page, `Registration number: ${r.registrationNumber}`, M, y, 12, f); y -= 17;
+    if (r.name) { text(page, `Name: ${r.name}`, M, y, 12, f); y -= 17; }
+    text(page, `Exams: ${r.entries.length}`, M, y, 12, f); y -= 30;
+    for (const e of r.entries) {
+      need(60 + e.questions.length * 15);
+      page.drawRectangle({ x: M, y: y - 6, width: 595 - M * 2, height: 1, color: rgb(0.85, 0.85, 0.87) }); y -= 22;
+      text(page, fit(`${e.course ? e.course + ' \u00B7 ' : ''}${e.examTitle}`, b, 13, 400), M, y, 13, b);
+      text(page, `${e.total}/${e.maxTotal}  ${e.percent}%  Grade ${e.grade}${e.passed === false ? '  (below pass mark)' : ''}`, 595 - M - 190, y, 11, b); y -= 16;
+      text(page, `Marks released ${e.releasedAt.slice(0, 10)}`, M, y, 9.5, f, rgb(0.42, 0.42, 0.45)); y -= 18;
+      for (const q of e.questions) { text(page, `Question ${q.number}`, M + 8, y, 10.5, f); text(page, `${q.marks ?? '-'} / ${q.maxMarks}`, M + 200, y, 10.5, f); y -= 15; }
+      y -= 10;
+    }
+    return Buffer.from(await doc.save());
+  }
+
+  /** Every released paper of one exam, marked in pen, in registration-number order, behind a cover and a results table. */
+  async function classPdf(userId: string, examId: string): Promise<Buffer> {
+    const all = await deps.store.list(userId, 5000);
+    const rows = all.map((r) => ({ r, e: r.entries.find((x) => x.examId === examId) })).filter((x): x is { r: StudentRecord; e: RecordEntry } => !!x.e)
+      .sort((a, b) => a.r.registrationNumber.localeCompare(b.r.registrationNumber, undefined, { numeric: true }));
+    if (!rows.length) throw new RecordsError('NOT_FOUND', 'No released papers for this exam yet.', 404);
+    const doc = await PDFDocument.create(); const { f, b } = await fonts(doc); const first = rows[0].e;
+    doc.setTitle(`${first.examTitle}: marked papers`); doc.setProducer('Makdive'); doc.setCreator('Makdive');
+    let page = doc.addPage([595, 842]); const M = 48; let y = 760;
+    text(page, 'makdive', M, 790, 13, b); text(page, fit(first.examTitle, b, 26, 500), M, y, 26, b); y -= 28;
+    if (first.course) { text(page, first.course, M, y, 14, f); y -= 22; }
+    text(page, `${rows.length} marked paper${rows.length === 1 ? '' : 's'} \u00B7 ${first.examDate.slice(0, 10)}`, M, y, 11, f, rgb(0.42, 0.42, 0.45)); y -= 38;
+    const cols = [M, M + 130, M + 330, M + 400, M + 450]; ['Registration number', 'Name', 'Marks', '%', 'Grade'].forEach((h, i) => text(page, h, cols[i], y, 9.5, b)); y -= 8;
+    for (const { r, e } of rows) {
+      if (y < 60) { page = doc.addPage([595, 842]); y = 790; }
+      y -= 16; page.drawRectangle({ x: M, y: y - 4, width: 595 - M * 2, height: 0.5, color: rgb(0.88, 0.88, 0.9) });
+      text(page, r.registrationNumber, cols[0], y, 10, f); text(page, fit(r.name ?? '', f, 10, 190), cols[1], y, 10, f);
+      text(page, `${e.total}/${e.maxTotal}`, cols[2], y, 10, f); text(page, `${e.percent}`, cols[3], y, 10, f); text(page, e.grade, cols[4], y, 10, b);
+    }
+    for (const { r, e } of rows) {
+      let copied = false;
+      if (e.files.markedId) {
+        try {
+          const src = await PDFDocument.load((await deps.files.read(e.files.markedId, userId)).data, { ignoreEncryption: true });
+          for (const p of await doc.copyPages(src, src.getPageIndices())) doc.addPage(p);
+          copied = true;
+        } catch { /* fall through to the placeholder */ }
+      }
+      if (!copied) {
+        const p = doc.addPage([595, 842]);
+        text(p, `${r.registrationNumber}${r.name ? ' \u00B7 ' + r.name : ''}`, M, 760, 16, b);
+        text(p, `${e.total}/${e.maxTotal}  ${e.percent}%  Grade ${e.grade}`, M, 735, 12, f);
+        text(p, e.source === 'chat' ? 'Marked in a chat from photos. Makdive holds the marks, not the paper.' : 'The marked paper is not available.', M, 710, 11, f, rgb(0.42, 0.42, 0.45));
+      }
+    }
+    return Buffer.from(await doc.save());
+  }
+
+  return { syncExam, search, student, setName, paper, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf };
+}
+export type Records = ReturnType<typeof createRecords>;

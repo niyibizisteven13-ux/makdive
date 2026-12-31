@@ -49,7 +49,7 @@ test('Log in and Get started go to the Makdive sign-in, not the Makdive home pag
 });
 
 test('Makdive has its own privacy and terms, its own icon and manifest, and links nowhere else', async () => {
-  for (const [path, word] of [['/privacy', /30 days/], ['/terms', /proposals/]] as const) {
+  for (const [path, word] of [['/privacy', /Student records[\s\S]*30 days[\s\S]*five years/], ['/terms', /proposals/]] as const) {
     const r = await get(path, 'makdive.com'); assert.equal(r.status, 200, path);
     const html = await r.text(); assert.match(html, word); assert.doesNotMatch(html, /<script/i);
   }

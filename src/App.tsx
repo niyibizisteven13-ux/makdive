@@ -8,6 +8,7 @@ const ExamReviewPage = lazyPage(() => import('./pages/ExamReviewPage'));
 const NotebooksPage = lazyPage(() => import('./pages/NotebooksPage'));
 const ConnectClaudePage = lazyPage(() => import('./pages/ConnectClaudePage'));
 const NewExamPage = lazyPage(() => import('./pages/NewExamPage'));
+const RecordsPage = lazyPage(() => import('./pages/RecordsPage'));
 
 type Status = 'loading' | 'anonymous' | 'authenticated';
 
@@ -29,6 +30,7 @@ export default function App() {
   } else if (/^\/(login|signup)\/?$/.test(path)) {
     window.location.replace('/dashboard'); return null;
   } else if (/^\/exams\/new\/?$/.test(path)) page = <NewExamPage />;
+  else if (/^\/records(\/|$)/.test(path)) page = <RecordsPage user={user} />;
   else if (/^\/exams(\/|$)/.test(path)) page = <ExamReviewPage onBack={() => { window.location.href = '/dashboard'; }} />;
   else if (/^\/notebooks(\/|$)/.test(path)) page = <NotebooksPage onBack={() => { window.location.href = '/dashboard'; }} />;
   else if (/^\/(connect|connect-claude)\/?$/.test(path)) page = <ConnectClaudePage onBack={() => { window.location.href = '/dashboard'; }} />;

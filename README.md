@@ -12,11 +12,12 @@ Makdive is one small server and one web app. It shares nothing with any other pr
 | Sign-in (email code, Google, passkeys) | `server/routes/authRoutes.ts`, `server/controllers`, `server/auth` |
 | Exams: scheme, scripts, marking, review, release, export | `server/services/exams`, `server/routes/examRoutes.ts` |
 | Handwriting recognition | `server/services/documents` |
+| Student records: marks, grade, original and marked paper, PDFs | `server/services/records`, `server/routes/recordRoutes.ts` |
 | Notebooks with cited search | `server/services/notebooks` |
 | Connector for Claude and ChatGPT (MCP, OAuth 2.1) | `server/services/mcp`, `server/routes/mcpRoutes.ts` |
 | Web app (dashboard, new exam, review, notebooks, connect) | `src/` |
 
-Exams are deleted 30 days after their last change and notebooks after five years (see the privacy page, which must stay true to the code).
+Exams are deleted 30 days after their last change. Student records (saved when marks are approved) and notebooks are kept five years after their last change, or until the lecturer deletes them (see the privacy page, which must stay true to the code).
 
 ## Run it
 
