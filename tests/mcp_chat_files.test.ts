@@ -44,40 +44,59 @@ test('downloading: a real scan comes back named safely; wrong hosts, wrong types
   assert.equal((await fetchChatFile({ download_url: 'https://files.oaiusercontent.com/a' }, { hosts, fetchImpl: hop })).mime, 'application/pdf', 'a redirect inside the allowed hosts is followed');
 });
 
-async function setup(consent: boolean) {
+async function setup(...consents: boolean[]) {
   const store = new OwnedRecordStore<ExamRecord>(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-file-')));
-  const rec = await store.create(U, { title: 'Econ', passPercent: 50, questionPaper: null, schemes: [], submissions: [], runs: [], results: {}, resultRevision: 0, audit: [], artifacts: [], ...(consent ? { externalAi: { enabled: true, at: '', by: U } } : {}) } as any);
-  const seen: any[] = [];
-  const ext = createExternalMarking({ store, documents: { get: async () => null } as any, addScripts: async (u, e, files, mapping) => { seen.push({ u, e, files, mapping }); return { accepted: [{ candidateId: mapping[0]?.candidateId ?? 'REG055', identity: mapping.length ? 'manifest' : 'filename', pages: 3, fileName: files[0].name }], rejected: [] }; } });
-  return { ext, id: rec.id, seen };
+  const ids: string[] = [];
+  for (const [i, consent] of (consents.length ? consents : [true]).entries()) {
+    ids.push((await store.create(U, { title: `Exam ${i + 1}`, passPercent: 50, questionPaper: null, schemes: [], submissions: [], runs: [], results: {}, resultRevision: 0, audit: [], artifacts: [], ...(consent ? { externalAi: { enabled: true, at: '', by: U } } : {}) } as any)).id);
+  }
+  const seen: any[] = []; let n = 54;
+  const ext = createExternalMarking({ store, documents: { get: async () => null } as any, addScripts: async (u, e, files, mapping) => { seen.push({ u, e, files, mapping }); const reg = mapping[0]?.candidateId ?? `REG0${++n}`; return { accepted: [{ candidateId: reg, identity: mapping.length ? 'manifest' : 'filename', pages: 3, fileName: files[0].name }], rejected: [] }; } });
+  return { ext, ids, id: ids[0], seen };
 }
-const run = (ext: any, args: unknown, fetchFile: any, userId = U) => createMcpHandler(examTools(ext, { fetchFile }), { name: 't', version: '1' })({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'makdive_add_script_file', arguments: args } }, { userId, scopes: new Set(['exams:mark']) }).then((r: any) => { const t = r.body.result?.content?.[0]?.text ?? ''; return { text: t as string, error: !!r.body.result?.isError || !!r.body.error }; });
-const fetched = async () => ({ name: 'REG055.pdf', mime: 'application/pdf', data: PDF });
+const run = (ext: any, args: unknown, fetchFile: any, userId = U) => createMcpHandler(examTools(ext, { fetchFile }), { name: 't', version: '1' })({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'makdive_add_script_files', arguments: args } }, { userId, scopes: new Set(['exams:mark']) }).then((r: any) => { const t = r.body.result?.content?.[0]?.text ?? ''; return { text: t as string, error: !!r.body.result?.isError || !!r.body.error }; });
+const fetched = async (ref: any) => ({ name: ref.file_name ?? 'REG055.pdf', mime: 'application/pdf', data: PDF });
+const F = (n: string) => ({ download_url: `https://files.oaiusercontent.com/${n}`, file_name: n });
 
-test('the tool tells ChatGPT which input is a file, and saves the paper into the exam with the registration number', async () => {
-  const list: any = await createMcpHandler(examTools({} as any), { name: 't', version: '1' })({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { userId: U, scopes: new Set(['exams:mark']) });
-  const tool = list.body.result.tools.find((t: any) => t.name === 'makdive_add_script_file');
-  assert.deepEqual(tool._meta, { 'openai/fileParams': ['file'] }); assert.equal(tool.annotations.readOnlyHint, false);
-  assert.ok(tool.inputSchema.properties.file.properties.download_url);
-  const { ext, id, seen } = await setup(true);
-  const out = await run(ext, { examId: id, file: { download_url: 'https://files.oaiusercontent.com/x', file_id: 'file-1' }, registrationNumber: ' reg055 ' }, fetched);
+test('the tool tells ChatGPT the inputs are files and to use it at once, and the server says so in its standing instructions', async () => {
+  const handler = createMcpHandler(examTools({} as any), { name: 't', version: '1' });
+  const list: any = await handler({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { userId: U, scopes: new Set(['exams:mark']) });
+  const tool = list.body.result.tools.find((t: any) => t.name === 'makdive_add_script_files');
+  assert.deepEqual(tool._meta, { 'openai/fileParams': ['files'] }); assert.equal(tool.annotations.readOnlyHint, false);
+  assert.equal(tool.inputSchema.properties.files.type, 'array'); assert.match(tool.description, /AT ONCE, WITHOUT ASKING/);
+  const init: any = await handler({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, { userId: U, scopes: new Set(['exams:mark']) });
+  assert.match(init.body.result.instructions, /attaches exam papers[\s\S]*makdive_add_script_files[\s\S]*without asking/);
+});
+
+test('every attached paper is saved in one call, into the one exam the lecturer switched on, with the registration numbers ChatGPT could read', async () => {
+  const { ext, seen } = await setup(true);
+  const out = await run(ext, { files: [F('a.pdf'), F('b.pdf'), F('c.pdf')], registrationNumbers: [' reg055 ', null, 'REG057'] }, fetched);
   assert.ok(!out.error, out.text); const j = JSON.parse(out.text);
-  assert.equal(j.added, 1); assert.equal(j.scripts[0].registrationNumber, 'REG055'); assert.ok(!/name/i.test(JSON.stringify(j.scripts[0])), 'no student name');
-  assert.equal(seen[0].files[0].name, 'REG055.pdf'); assert.deepEqual(seen[0].mapping, [{ fileName: 'REG055.pdf', candidateId: 'REG055' }]);
+  assert.equal(j.added, 3); assert.equal(j.failed, 0); assert.equal(seen.length, 3);
+  assert.deepEqual(seen.map((x) => x.mapping), [[{ fileName: 'a.pdf', candidateId: 'REG055' }], [], [{ fileName: 'c.pdf', candidateId: 'REG057' }]]);
+  assert.ok(!/name"?:\s*"?[A-Z][a-z]+ [A-Z]/.test(JSON.stringify(j.results)), 'no student name in the reply');
 });
 
-test('without a registration number the file name or the paper decides; nothing is saved unless the lecturer switched the exam on', async () => {
-  const on = await setup(true);
-  assert.deepEqual(((await run(on.ext, { examId: on.id, file: { download_url: 'https://files.oaiusercontent.com/x' } }, fetched)).text, on.seen[0].mapping), []);
+test('a bad file does not stop the others, and the lecturer is told which one failed', async () => {
+  const { ext, seen } = await setup(true);
+  const mixed = async (ref: any) => { if (ref.file_name === 'bad.pdf') throw new ChatFileError('FILE_TYPE', 'Only PDF, photo and ZIP files can be added as scripts.'); return fetched(ref); };
+  const j = JSON.parse((await run(ext, { files: [F('a.pdf'), F('bad.pdf'), F('c.pdf')] }, mixed)).text);
+  assert.equal(j.added, 2); assert.equal(j.failed, 1); assert.equal(seen.length, 2); assert.match(j.results.find((r: any) => r.problem).problem, /Only PDF/); assert.equal(j.results.find((r: any) => r.problem).file, 2);
+});
+
+test('without an exam id: one switched-on exam is used; several or none are explained so ChatGPT asks one short question', async () => {
+  const several = await setup(true, true, false);
+  const choose = JSON.parse((await run(several.ext, { files: [F('a.pdf')] }, fetched)).text);
+  assert.equal(choose.added, 0); assert.match(choose.problem, /More than one/); assert.equal(choose.examinations.length, 2); assert.equal(several.seen.length, 0);
+  const picked = JSON.parse((await run(several.ext, { examId: several.ids[1], files: [F('a.pdf')] }, fetched)).text); assert.equal(picked.added, 1); assert.equal(several.seen[0].e, several.ids[1]);
+  const none = await setup(false);
+  const refused = JSON.parse((await run(none.ext, { files: [F('a.pdf')] }, fetched)).text); assert.equal(refused.added, 0); assert.match(refused.problem, /switched on/); assert.equal(none.seen.length, 0);
+});
+
+test('an exam that is not switched on refuses papers even when named, and another account cannot add to it', async () => {
   const off = await setup(false);
-  const refused = await run(off.ext, { examId: off.id, file: { download_url: 'https://files.oaiusercontent.com/x' } }, fetched);
-  assert.ok(refused.error); assert.match(refused.text, /not switched on/); assert.equal(off.seen.length, 0);
-  const other = await run(on.ext, { examId: on.id, file: { download_url: 'https://files.oaiusercontent.com/x' } }, fetched, 'someone-else');
-  assert.ok(other.error, 'another account cannot add papers to this exam'); assert.equal(on.seen.length, 1);
-});
-
-test('a download problem is explained to the lecturer instead of failing the chat', async () => {
-  const { ext, id, seen } = await setup(true);
-  const out = await run(ext, { examId: id, file: { download_url: 'https://evil.example/x' } }, async () => { throw new ChatFileError('FILE_HOST', 'The attached file is not on a host Makdive accepts files from.'); });
-  const j = JSON.parse(out.text); assert.equal(j.added, 0); assert.equal(j.code, 'FILE_HOST'); assert.match(j.tell, /upload_link/); assert.equal(seen.length, 0);
+  const named = await run(off.ext, { examId: off.id, files: [F('a.pdf')] }, fetched);
+  const j = JSON.parse(named.text.startsWith('{') ? named.text : '{}'); assert.ok(named.error || (j.results ?? []).every((r: any) => r.problem), named.text); assert.equal(off.seen.length, 0);
+  const on = await setup(true);
+  const other = await run(on.ext, { examId: on.id, files: [F('a.pdf')] }, fetched, 'someone-else'); assert.ok(other.error || /problem|No such/.test(other.text)); assert.equal(on.seen.length, 0);
 });

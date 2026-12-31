@@ -87,3 +87,9 @@ Marking is one feature of the platform. Notebooks are another, for students, res
 - **Claude and ChatGPT optimisation, still to do:** tune tool descriptions against real conversations and score them with an evaluation set; cap result sizes; try structured results and the in-chat app formats of each app; measure how often each app picks the right tool.
 
 Pages: `/notebooks` and `/notebooks/<id>` (list; sources, search with highlighted cited passages, notes; phone tabs; a copyable prompt for Claude or ChatGPT; a Notebooks entry in the sidebar). The scanner that already exists (`DocumentScanner`) is not yet connected to notebooks or exams. Not built yet: sharing a notebook with a class, quizzes and flashcards made from a notebook, embedding search, and audio sources.
+
+## Papers attached in ChatGPT
+
+ChatGPT can hand attached files to a tool. The tool `makdive_add_script_files` takes every attached paper in one call, saves each into the exam (fetched only from OpenAI's file hosts, HTTPS, PDF/photo/ZIP only, 50 MB each), and returns the registration numbers it found. `examId` can be left out when exactly one exam is switched on for AI marking. The server's standing instructions tell the AI to do this at once, without asking, whenever exam papers are attached. ChatGPT decides when to call a tool, so this is very likely but not guaranteed; the upload link always works. Claude cannot pass attached files, so with Claude use `makdive_create_upload_link`.
+
+After deploying a change to the tools, open the connector in ChatGPT's settings and press Refresh so it reads the new tool list.

@@ -248,6 +248,18 @@ export function createExternalMarking(deps: ExternalDeps) {
   }
 
   /**
+   * Which exam a batch of attached papers belongs to when the AI was not told: the one exam the lecturer switched on for AI marking.
+   * With none switched on, or several, it says so and lists them, so the AI asks the lecturer one short question.
+   */
+  async function examForUpload(userId: string, examId?: string): Promise<string | { choose: Array<{ examId: string; title: string; course: string | null; scripts: number }>; problem: string }> {
+    if (examId) return examId;
+    const all = (await deps.store.list(userId, 50)).filter((e) => e.externalAi?.enabled);
+    if (all.length === 1) return all[0].id;
+    if (!all.length) return { choose: [], problem: 'No examination is switched on for marking with Claude or ChatGPT. Ask the lecturer to open Makdive, create the examination, and switch on "Mark with my own AI" for it (Connect page).' };
+    return { choose: all.map((e) => ({ examId: e.id, title: e.title, course: e.course ?? null, scripts: e.submissions.length })), problem: 'More than one examination is switched on. Ask the lecturer which one these papers belong to.' };
+  }
+
+  /**
    * A paper the lecturer attached in the chat (ChatGPT passes the file). It is stored with the exam like any uploaded script, so the lecturer
    * sees the original in Makdive and it can be marked, annotated and kept in the student's record. Registration number only, never a name.
    */
@@ -298,6 +310,6 @@ export function createExternalMarking(deps: ExternalDeps) {
       note: 'All marks are proposals until the lecturer confirms them in Makdive. Show the lecturer the liveScreen link so they can watch the marking as it happens.',
     };
   }
-  return { setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, scriptPage, finishMarking, markingNotes };
+  return { setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, scriptPage, finishMarking, markingNotes };
 }
 export type ExternalMarking = ReturnType<typeof createExternalMarking>;
