@@ -38,6 +38,12 @@ export interface ExternalDeps {
   /** The signed-in lecturer's review page for one exam. */
   reviewUrl?: (examId: string) => string;
   /** Adds script files to an exam (the exam service's own intake: names, registration numbers, pages). */
+  /** Creates an examination (the exam service's own creation). */
+  createExam?: (userId: string, input: { title: string; course?: string; passPercent?: number }) => Promise<{ id: string; title: string; passPercent: number }>;
+  /** Saves a marking scheme as a draft (never confirmed): the lecturer confirms it in Makdive. */
+  setScheme?: (userId: string, examId: string, scheme: unknown) => Promise<{ version: number; status: string; errors: string[]; warnings: string[] }>;
+  /** Confirms the latest draft scheme, on the lecturer's clear instruction in the chat. */
+  confirmScheme?: (userId: string, examId: string) => Promise<{ version: number; status: string }>;
   addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string }>, mapping: Array<{ fileName: string; candidateId: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
 }
 
@@ -248,6 +254,53 @@ export function createExternalMarking(deps: ExternalDeps) {
   }
 
   /**
+   * A new, empty examination made from a chat. AI marking is switched on for it, because the lecturer is asking the AI to mark it and it
+   * holds no student data yet. Existing exams keep the lecturer's own switch.
+   */
+  async function createExam(userId: string, input: { title: string; course?: string; passPercent?: number }) {
+    if (!deps.createExam) return fail('CREATE_UNAVAILABLE', 'Examinations cannot be created from a chat on this server.');
+    const made = await deps.createExam(userId, input);
+    await deps.store.update(made.id, userId, (e) => { e.externalAi = { enabled: true, at: now(), by: userId }; e.audit.push({ revision: e.resultRevision, at: now(), actor: userId, type: 'confirm', reason: 'Examination created from a chat; marking with Claude or ChatGPT switched on for it.' } as any); });
+    return { examId: made.id, title: made.title, course: input.course ?? null, passMark: made.passPercent, aiMarking: 'on', reviewUrl: deps.reviewUrl?.(made.id) ?? null,
+      tell: 'Created. Next: ask the lecturer for each question, its marks and what earns them, then call makdive_set_marking_scheme. The lecturer confirms the scheme in Makdive; you cannot.' };
+  }
+
+  /**
+   * A draft marking scheme written from what the lecturer told the AI: question number, marks and the criteria that earn them. It is saved
+   * as a draft that the lecturer confirms in Makdive. Refused once the exam has marks, so a scheme in use cannot change under it.
+   */
+  async function draftScheme(userId: string, examId: string, input: { title?: string; allowHalfMarks?: boolean; questions: Array<{ number: string; text?: string; maxMarks: number; criteria?: Array<{ description: string; marks: number }>; acceptedAnswers?: string[] }> }) {
+    const e = await load(userId, examId);
+    if (!deps.setScheme) return fail('SCHEME_UNAVAILABLE', 'Marking schemes cannot be drafted from a chat on this server.');
+    if (Object.keys(e.results).length) return fail('SCHEME_LOCKED', 'This examination already has marks. Change its marking scheme in Makdive, not from the chat.');
+    const notes: string[] = [];
+    const questions = input.questions.map((q, i) => {
+      let criteria = (q.criteria ?? []).map((c, k) => ({ id: `c${k + 1}`, description: c.description, marks: c.marks, kind: 'other' as const }));
+      if (!criteria.length) { criteria = [{ id: 'c1', description: 'The answer is correct and complete', marks: q.maxMarks, kind: 'other' as const }]; notes.push(`Question ${q.number} has one criterion worth all ${q.maxMarks} marks, so there is no partial credit. Ask the lecturer what earns each mark.`); }
+      return { id: `q${i + 1}`, number: String(q.number), text: q.text ?? '', maxMarks: q.maxMarks, marking: 'criteria' as const, criteria, acceptedAnswers: q.acceptedAnswers ?? [] };
+    });
+    const scheme = { title: input.title ?? e.title, totalMarks: r2(questions.reduce((a, q) => a + q.maxMarks, 0)), allowHalfMarks: input.allowHalfMarks ?? true, questions };
+    const v = await deps.setScheme(userId, examId, scheme);
+    const review = deps.reviewUrl?.(examId) ?? null;
+    return { version: v.version, status: v.status, totalMarks: scheme.totalMarks, errors: v.errors, warnings: [...v.warnings, ...notes], reviewUrl: review,
+      tell: v.errors.length ? 'The scheme has problems (see errors). Fix them with the lecturer and call this tool again.' : `Saved as a DRAFT. Show the lecturer the scheme (question, marks, criteria) and ask if it is right. When they clearly say yes, call makdive_confirm_marking_scheme. They can also read it in Makdive: ${review ?? 'Exams'}.` };
+  }
+
+  /**
+   * Confirms the draft scheme. Only on an examination the lecturer allowed AI marking for, and only when the AI says the lecturer clearly approved
+   * the scheme in the conversation. The scheme was written from the lecturer's own words and gives the AI no extra access; marks it leads to
+   * stay proposals until the lecturer releases them in Makdive.
+   */
+  async function confirmDraftScheme(userId: string, examId: string) {
+    const e = await load(userId, examId); requireConsent(e);
+    if (!deps.confirmScheme) return fail('CONFIRM_UNAVAILABLE', 'Schemes cannot be confirmed from a chat on this server.');
+    if (!e.schemes.length) return fail('NO_SCHEME', 'There is no marking scheme yet. Draft one with makdive_set_marking_scheme first.');
+    const v = await deps.confirmScheme(userId, examId);
+    const after = await load(userId, examId); const sv = confirmedScheme(after); const problems = sv?.scheme ? schemeProblems(sv.scheme) : [];
+    return { version: v.version, status: v.status, readyToMark: problems.length === 0, problems, tell: problems.length ? 'Confirmed, but these problems would make marking vague: tell the lecturer.' : 'Confirmed. The scheme is now final for this examination. Next: save the attached papers with makdive_add_script_files, then mark them.' };
+  }
+
+  /**
    * Which exam a batch of attached papers belongs to when the AI was not told: the one exam the lecturer switched on for AI marking.
    * With none switched on, or several, it says so and lists them, so the AI asks the lecturer one short question.
    */
@@ -310,6 +363,6 @@ export function createExternalMarking(deps: ExternalDeps) {
       note: 'All marks are proposals until the lecturer confirms them in Makdive. Show the lecturer the liveScreen link so they can watch the marking as it happens.',
     };
   }
-  return { setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, scriptPage, finishMarking, markingNotes };
+  return { setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, createExam, draftScheme, confirmDraftScheme, scriptPage, finishMarking, markingNotes };
 }
 export type ExternalMarking = ReturnType<typeof createExternalMarking>;

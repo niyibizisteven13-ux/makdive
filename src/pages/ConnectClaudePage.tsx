@@ -29,9 +29,9 @@ const TAP = 'min-h-[44px]';
 
 const ALLOW: Record<string, Array<[keyof typeof PATHS, string]>> = {
   'notebooks:use': [['book', 'Search your notebooks and cite them'], ['edit', 'Add sources and save notes']],
-  'exams:mark': [['book', 'Read your marking schemes'], ['file', 'Read scripts, only for exams you switch on'], ['edit', 'Save marks as proposals']],
+  'exams:mark': [['book', 'Read your marking schemes'], ['file', 'Read scripts, only for exams you switch on'], ['edit', 'Save marks as proposals'], ['edit', 'Create exams and marking schemes, and confirm a scheme when you say it is right']],
 };
-const DENY: Array<[keyof typeof PATHS, string]> = [['x', 'Confirm or release marks'], ['x', 'Change a marking scheme'], ['x', 'Get student names from Makdive']];
+const DENY: Array<[keyof typeof PATHS, string]> = [['x', 'Approve or release marks'], ['x', 'Get student names from Makdive']];
 
 function Shell({ children, wide }: { children: ReactNode; wide?: boolean }) {
   return (

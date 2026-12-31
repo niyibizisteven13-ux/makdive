@@ -93,3 +93,7 @@ Pages: `/notebooks` and `/notebooks/<id>` (list; sources, search with highlighte
 ChatGPT can hand attached files to a tool. The tool `makdive_add_script_files` takes every attached paper in one call, saves each into the exam (fetched only from OpenAI's file hosts, HTTPS, PDF/photo/ZIP only, 50 MB each), and returns the registration numbers it found. `examId` can be left out when exactly one exam is switched on for AI marking. The server's standing instructions tell the AI to do this at once, without asking, whenever exam papers are attached. ChatGPT decides when to call a tool, so this is very likely but not guaranteed; the upload link always works. Claude cannot pass attached files, so with Claude use `makdive_create_upload_link`.
 
 After deploying a change to the tools, open the connector in ChatGPT's settings and press Refresh so it reads the new tool list.
+
+## Creating exams from a chat
+
+With no examination in Makdive, the AI can create one itself: `makdive_create_exam` (title, course, pass mark; AI marking is switched on for the new, empty exam), `makdive_set_marking_scheme` (a draft written from the lecturer's marks and criteria; refused once the exam has marks), and `makdive_confirm_marking_scheme` (only after the lecturer clearly says the scheme is right). Marks the AI saves are proposals. There is deliberately no tool that releases or approves marks: the lecturer does that in Makdive, and approving is what saves the student's record.
