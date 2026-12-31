@@ -3,6 +3,7 @@ import { MAKDIVE_ICON_SVG, MAKDIVE_PNG } from '../services/makdiveAssets.js';
 import { makdiveManifest } from '../services/makdiveShell.js';
 import { BACKDROP_CSS, backdropHtml } from '../../shared/markingBackdrop.js';
 import { LECTURER_SIZE, LECTURER_WEBP } from '../services/makdiveLecturer.js';
+import { DESK_CSS, deskHtml } from '../services/makdiveDesk.js';
 
 /**
  * The Makdive public site. It answers only on the hosts listed in MAKDIVE_SITE_HOSTS (default makdive.makdive.space,
@@ -114,12 +115,12 @@ const page = () => `<!doctype html>
 <meta name="theme-color" content="#000000">
 <meta property="og:title" content="Makdive"><meta property="og:description" content="Marking, made visible."><meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,${ICON}">
-<style>${CSS}${BACKDROP_CSS}</style></head><body>
+<style>${CSS}${BACKDROP_CSS}${DESK_CSS}</style></head><body>
 <nav><div class="wrap"><a class="brand" href="/">${M(22)}makdive</a>
 <a class="l hide" href="#how">How it works</a><a class="l hide" href="#ai">Your AI</a><a class="l hide" href="#control">Control</a>
 <div class="r"><a class="l hide" href="/login">Log in</a><a class="btn sm" href="/signup">Get started</a></div></div></nav>
 
-<header class="hero"><div class="bgpic" aria-hidden="true"><img src="/lecturer.webp" width="${LECTURER_SIZE.width}" height="${LECTURER_SIZE.height}" alt="" fetchpriority="high" decoding="async"><span class="glow"></span></div><span class="bgcap">Illustrative reconstruction</span>${backdropHtml()}<div class="wrap">
+<header class="hero"><div class="bgpic" aria-hidden="true"><img src="/lecturer.webp" width="${LECTURER_SIZE.width}" height="${LECTURER_SIZE.height}" alt="" fetchpriority="high" decoding="async"><span class="glow"></span></div><span class="bgcap">Illustrative reconstruction</span>${deskHtml()}${backdropHtml()}<div class="wrap">
 <div class="pill">Early access</div>
 <h1>Marking,<br>made visible.</h1>
 <p class="lead">Marked papers that look marked.<br>You approve.</p>
