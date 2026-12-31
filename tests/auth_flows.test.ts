@@ -10,10 +10,10 @@ process.env.EMAIL_OTP_SECRET ??= crypto.randomBytes(32).toString('hex');
 test('sanitizeNext allows valid relative paths and rejects dangerous values', () => {
   assert.strictEqual(sanitizeNext('/chat'), '/chat');
   assert.strictEqual(sanitizeNext('/profile/settings?tab=general'), '/profile/settings?tab=general');
-  assert.strictEqual(sanitizeNext('//evil.com'), '/chat');
-  assert.strictEqual(sanitizeNext('https://evil.com'), '/chat');
-  assert.strictEqual(sanitizeNext('/\\evil'), '/chat');
-  assert.strictEqual(sanitizeNext(null), '/chat');
+  assert.strictEqual(sanitizeNext('//evil.com'), '/dashboard');
+  assert.strictEqual(sanitizeNext('https://evil.com'), '/dashboard');
+  assert.strictEqual(sanitizeNext('/\\evil'), '/dashboard');
+  assert.strictEqual(sanitizeNext(null), '/dashboard');
 });
 
 test('normalizeEmail normalizes and lowercases correctly', () => {

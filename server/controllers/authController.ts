@@ -100,7 +100,7 @@ export async function googleStart(req: Request, res: Response) {
       return res.json({ blocked: 'in_app_browser' });
     }
 
-    const nextUrl = (req.query.next as string) || '/chat';
+    const nextUrl = (req.query.next as string) || '/dashboard';
     const { authUrl, state, nonce, verifier, sanitizedNext } = getGoogleAuthUrl(nextUrl);
 
     // Store state, nonce, verifier in a signed HttpOnly cookie valid for 10 minutes
@@ -118,35 +118,35 @@ export async function googleStart(req: Request, res: Response) {
     return res.redirect(302, authUrl);
   } catch (err: any) {
     console.error('Google start error:', err);
-    return res.redirect(302, '/?auth_error=google_failed');
+    return res.redirect(302, '/login?auth_error=google_failed');
   }
 }
 
 export async function googleCallback(req: Request, res: Response) {
   const { code, state, error } = req.query;
-  const postLoginRoute = process.env.POST_LOGIN_ROUTE || '/chat';
+  const postLoginRoute = process.env.POST_LOGIN_ROUTE || '/dashboard';
 
   if (error || !code || !state) {
-    return res.redirect(302, `/?auth_error=google_cancelled`);
+    return res.redirect(302, `/login?auth_error=google_cancelled`);
   }
 
   try {
     const rawCookie = req.cookies?.google_auth_state;
     if (!rawCookie) {
-      return res.redirect(302, `/?auth_error=google_failed`);
+      return res.redirect(302, `/login?auth_error=google_failed`);
     }
 
     res.clearCookie('google_auth_state', { path: '/api/auth/google' });
     const cookieParsed = JSON.parse(rawCookie);
 
     if (cookieParsed.state !== state) {
-      return res.redirect(302, `/?auth_error=google_failed`);
+      return res.redirect(302, `/login?auth_error=google_failed`);
     }
 
     const googleUser = await verifyGoogleCode(code as string, cookieParsed.verifier, cookieParsed.nonce);
 
     if (!googleUser.emailVerified) {
-      return res.redirect(302, `/?auth_error=google_unverified`);
+      return res.redirect(302, `/login?auth_error=google_unverified`);
     }
 
     const normalizedEmail = normalizeEmail(googleUser.email);
@@ -185,7 +185,7 @@ export async function googleCallback(req: Request, res: Response) {
         });
       } else {
         if (!isPublicSignupAllowed()) {
-          return res.redirect(302, '/?auth_error=signup_disabled');
+          return res.redirect(302, '/login?auth_error=signup_disabled');
         }
         // Create new user
         isNewUser = true;
@@ -212,7 +212,7 @@ export async function googleCallback(req: Request, res: Response) {
     }
 
     if (user.disabledAt) {
-      return res.redirect(302, `/?auth_error=google_failed`);
+      return res.redirect(302, `/login?auth_error=google_failed`);
     }
 
     // The account asks for a passkey (fingerprint or face) after Google: no session until it is checked.
@@ -236,7 +236,7 @@ export async function googleCallback(req: Request, res: Response) {
   } catch (err: any) {
     console.error('Google callback error:', err);
     const errCode = err.message?.includes('unverified') ? 'google_unverified' : 'google_failed';
-    return res.redirect(302, `/?auth_error=${errCode}`);
+    return res.redirect(302, `/login?auth_error=${errCode}`);
   }
 }
 
@@ -389,7 +389,7 @@ export async function emailVerify(req: Request, res: Response) {
     }
 
     if (await hasSecondFactor(user.id)) {
-      await holdForSecondFactor(res, user.id, '/chat');
+      await holdForSecondFactor(res, user.id, '/dashboard');
       await writeAuditLog(user.id, 'LOGIN_EMAIL_PASSKEY_PENDING', 'User', user.id, { email: normalized });
       return res.json({ mfaRequired: true });
     }

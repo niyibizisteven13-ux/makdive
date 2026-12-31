@@ -12,6 +12,7 @@ import express from 'express';
 import { prisma } from './db.js';
 import logger from './utils/logger.js';
 import { contentSecurityPolicy } from './utils/csp.js';
+import { cookieParser } from './utils/cookies.js';
 import { fileJobQueue } from './ai.js';
 import { startRuntime, externalMarking, notebooks } from './runtime.js';
 import { shutdownOcr } from './services/documents/ocr.js';
@@ -71,6 +72,8 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: false, limit: '1mb', parameterLimit: 200 }));
+// The sign-in code reads req.cookies (the refresh session and Google's state), so this runs before any route.
+app.use(cookieParser);
 
 app.post('/api/csp-report', express.json({ type: ['application/csp-report', 'application/json', 'application/reports+json'], limit: '16kb' }), (req, res) => {
   logger.warn('[csp] violation', { directive: String(req.body?.['csp-report']?.['violated-directive'] ?? '').slice(0, 80) }); res.status(204).end();

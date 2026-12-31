@@ -13,6 +13,6 @@ test('the return address of a connection request survives both sign-in routes', 
 });
 test('a return address pointing at another site or a script is refused', () => {
   for (const bad of ['https://evil.example/connect', '//evil.example', '/connect\\..', 'javascript:alert(1)', '/' + 'x'.repeat(250)]) {
-    assert.equal(client(bad), '/chat'); assert.equal(server(bad), null);
+    assert.equal(client(bad), '/dashboard'); assert.equal(server(bad), null);
   }
 });

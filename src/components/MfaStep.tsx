@@ -14,7 +14,7 @@ export function MfaStep({ onDone }: { onDone: (next: string) => void }) {
   const [useCode, setUseCode] = useState(false);
   const [code, setCode] = useState('');
 
-  const finish = (r: { accessToken: string; expiresIn: number; next: string }) => { setAccessToken(r.accessToken, r.expiresIn || 900); onDone(r.next || '/chat'); };
+  const finish = (r: { accessToken: string; expiresIn: number; next: string }) => { setAccessToken(r.accessToken, r.expiresIn || 900); onDone(r.next || '/dashboard'); };
   const fail = (e: unknown) => {
     if (e instanceof PasskeyProblem && e.code === 'TICKET_EXPIRED') { setExpired(true); setMsg(e.message); return; }
     if (!wasCancelled(e)) setMsg(explain(e) + (e instanceof PasskeyProblem && e.triesLeft ? ` (${e.triesLeft} ${e.triesLeft === 1 ? 'try' : 'tries'} left)` : ''));

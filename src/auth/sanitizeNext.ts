@@ -1,4 +1,4 @@
-export function sanitizeNext(next: unknown, defaultRoute: string = '/chat'): string {
+export function sanitizeNext(next: unknown, defaultRoute: string = '/dashboard'): string {
   if (typeof next !== 'string') return defaultRoute;
   const trimmed = next.trim();
   if (trimmed.length === 0 || trimmed.length > 200) return defaultRoute;
