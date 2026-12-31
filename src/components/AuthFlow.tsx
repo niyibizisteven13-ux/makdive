@@ -253,7 +253,7 @@ export function AuthFlow({
             type="submit"
             className="go"
             disabled={!email.trim() || loading}
-            style={{ width: '100%', minHeight: '48px', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', borderRadius: '12px', background: 'var(--accent)', color: '#fff', fontWeight: 600, border: 'none', cursor: 'pointer' }}
+            style={{ width: '100%', minHeight: '48px', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', borderRadius: '12px', background: 'var(--accent)', color: 'var(--btn-text, #fff)', fontWeight: 600, border: 'none', cursor: 'pointer' }}
           >
             {loading && <Spinner />}
             <span>{t('sendCode')}</span>
@@ -293,6 +293,7 @@ export function AuthFlow({
                 const val = e.target.value.replace(/\D/g, '').slice(0, 6);
                 setCode(val);
                 setErrorMessage(null);
+                if (val.length === 6 && !loading) void handleCodeVerify(val);
               }}
               style={{ minHeight: '48px', fontSize: '24px', letterSpacing: '8px', textAlign: 'center', padding: '0 14px', width: '100%', borderRadius: '12px', background: 'var(--field)', border: '1px solid var(--border)', color: 'var(--text)' }}
             />
@@ -317,7 +318,7 @@ export function AuthFlow({
             type="submit"
             className="go"
             disabled={code.length < 6 || loading}
-            style={{ width: '100%', minHeight: '48px', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', borderRadius: '12px', background: 'var(--accent)', color: '#fff', fontWeight: 600, border: 'none', cursor: 'pointer' }}
+            style={{ width: '100%', minHeight: '48px', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', borderRadius: '12px', background: 'var(--accent)', color: 'var(--btn-text, #fff)', fontWeight: 600, border: 'none', cursor: 'pointer' }}
           >
             {loading && <Spinner />}
             <span>{t('verify')}</span>
@@ -354,7 +355,7 @@ export function AuthFlow({
               type="submit"
               className="go"
               disabled={loading}
-              style={{ flex: 1, minHeight: '48px', borderRadius: '12px', background: 'var(--accent)', color: '#fff', fontWeight: 600, border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+              style={{ flex: 1, minHeight: '48px', borderRadius: '12px', background: 'var(--accent)', color: 'var(--btn-text, #fff)', fontWeight: 600, border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
             >
               {loading && <Spinner />}
               <span>{t('saveName')}</span>
