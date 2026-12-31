@@ -68,7 +68,9 @@ test('the tool tells ChatGPT the inputs are files and to use it at once, and the
   assert.deepEqual(tool._meta, { 'openai/fileParams': ['files'] }); assert.equal(tool.annotations.readOnlyHint, false);
   assert.equal(tool.inputSchema.properties.files.type, 'array'); assert.match(tool.description, /AT ONCE, WITHOUT ASKING/);
   const init: any = await handler({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, { userId: U, scopes: new Set(['exams:mark']) });
-  assert.match(init.body.result.instructions, /attaches exam papers[\s\S]*makdive_add_script_files[\s\S]*without asking/);
+  assert.match(init.body.result.instructions, /attaches exam papers[\s\S]*TWO calls[\s\S]*makdive_prepare_papers[\s\S]*makdive_submit_marks/);
+  const prep = list.body.result.tools.find((t: any) => t.name === 'makdive_prepare_papers'); assert.deepEqual(prep._meta, { 'openai/fileParams': ['files'] }); assert.deepEqual([...prep.inputSchema.properties.files.items.required].sort(), ['download_url', 'file_id']);
+  assert.ok(list.body.result.tools.some((t: any) => t.name === 'makdive_submit_marks') && list.body.result.tools.some((t: any) => t.name === 'makdive_add_script_files'), 'the single-step tools stay');
 });
 
 test('every attached paper is saved in one call, into the one exam the lecturer switched on, with the registration numbers ChatGPT could read', async () => {

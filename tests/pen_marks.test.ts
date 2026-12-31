@@ -15,6 +15,8 @@ import { createExternalMarking } from '../server/services/exams/external.js';
 import { createRecords, type StudentRecord } from '../server/services/records/service.js';
 import { renderPdfPages } from '../server/services/ai/files/pdfPages.js';
 import type { ExamRecord } from '../server/services/exams/types.js';
+import { examTools } from '../server/services/mcp/examTools.js';
+import { createMcpHandler } from '../server/services/mcp/protocol.js';
 
 // SYNTHETIC: a printed page that looks like working on ruled paper, and a stand-in reader that returns the TRUE position of every line.
 // This proves the drawing pipeline (read, tie marks to answers, draw, save). It does not measure real handwriting recognition.
@@ -132,4 +134,35 @@ test('marks given without any cited evidence are still tied to the right answers
   assert.ok(exam.results[sub.id].questions[0].mappedElementIds.length > 0 || exam.artifacts[0].problems.length > 0, 'either the answer was located from the reading, or the lecturer is told it was not');
   const marked = (await fileStore.read(exam.artifacts[0].candidatePdfs[sub.id], U)).data;
   assert.equal((await PDFDocument.load(marked)).getPageCount() >= 2, true);
+});
+
+test('ChatGPT needs only TWO calls: prepare (exam, scheme, papers, reading) then submit (marks, marked copies, record)', async () => {
+  const original = await page(); let calls = 0;
+  const fetchFile = async () => ({ name: 'scan.jpg', mime: 'image/jpeg', data: original });
+  const handler = createMcpHandler(examTools(ext, { fetchFile }), { name: 't', version: '1' });
+  const call = async (name: string, args: unknown) => { calls++; const r: any = await handler({ jsonrpc: '2.0', id: calls, method: 'tools/call', params: { name, arguments: args } }, { userId: U, scopes: new Set(['exams:mark']) }); const t = r.body.result?.content?.[0]?.text ?? ''; return { error: !!r.body.result?.isError, text: t as string, json: (() => { try { return JSON.parse(t); } catch { return null; } })() }; };
+
+  const prep = await call('makdive_prepare_papers', { title: 'Quick quiz', course: 'MATH 210', passPercent: 50, lecturerApproved: true,
+    questions: [{ number: '32', maxMarks: 5, criteria: [{ description: 'Writes A x = B and x = A^-1 B', marks: 1 }, { description: 'Determinant correct', marks: 1 }, { description: 'Adjoint correct', marks: 1 }, { description: 'Inverse correct', marks: 1 }, { description: 'Solution correct', marks: 1 }] }],
+    files: [{ download_url: 'https://files.oaiusercontent.com/a', file_id: 'file_1', file_name: 'scan.jpg' }], registrationNumbers: ['REG703'] });
+  assert.ok(!prep.error, prep.text); const j = prep.json;
+  assert.equal(j.saved.added, 1); assert.equal(j.scripts[0].readBy, 'makdive'); assert.equal(j.scripts[0].registrationNumber, 'REG703'); assert.equal(j.scheme.readyToMark, true);
+  const transcript: string = j.scripts[0].transcript; const id = (needle: string) => /^\[(\S+)/.exec(transcript.split('\n').find((l) => l.includes(needle))!)![1];
+  const ev = { form: id('x = A^-1 B'), det: id('|A| ='), adj: id('adj(A)'), inv: id('A^-1 = -1'), sol: id('x = 0, y') };
+  const cr = (n: number, got: number, why: string, e: string, extra: object = {}) => ({ criterionId: `c${n}`, awardedMarks: got, reason: why, evidenceElementIds: [e], ...extra });
+  const sub = await call('makdive_submit_marks', { examId: j.examId, scripts: [{ registrationNumber: 'REG703', total: 2, questions: [{ questionId: '32', answerFound: true, evidenceElementIds: Object.values(ev), evidenceQuotes: [{ elementId: ev.det, quote: '|A| = 1(2) + 1(9) + 2(-6) = -1' }], path: null, level: null, holisticMarks: null,
+    criterionResults: [cr(1, 1, 'form written', ev.form), cr(2, 1, 'determinant -1', ev.det, { pen: 'box', note: 'good' }), cr(3, 0, 'sign error', ev.adj, { pen: 'circle', note: 'sign error' }), cr(4, 0, 'built on wrong adjoint', ev.inv, { pen: 'underline' }), cr(5, 0, 'wrong solution', ev.sol)],
+    feedback: 'Recheck the adjoint signs.', lostMarks: 'Adjoint sign error carried through.', correction: null, confidence: 0.8, readingConcern: null, mappingConcern: null, rubricConcern: null }] }] });
+  assert.ok(!sub.error, sub.text); assert.equal(sub.json.saved, 1); assert.equal(sub.json.results[0].total, 2); assert.equal(sub.json.markedPapers.started, true);
+  assert.equal(calls, 2, 'two tool calls did the whole job');
+
+  assert.ok(await waitFor(async () => { const e = (await examStore.get(j.examId, U))!; return !!e.artifacts[0] && Object.keys(e.artifacts[0].candidatePdfs).length > 0; }));
+  await records.syncExam(U, j.examId);
+  const e = (await records.student(U, 'REG703')).entries[0];
+  assert.ok(e.hasOriginal && e.hasMarked); assert.deepEqual([e.examTitle, e.course, e.total, e.maxTotal, e.published], ['Quick quiz', 'MATH 210', 2, 5, false]);
+  const shot = (await renderPdfPages((await records.paper(U, 'REG703', e.entryId, 'marked')).data, { pages: [1], maxPages: 1, maxSide: 1500 })).pages[0];
+  assert.ok((await coloured(shot)).red > 1500, 'red-pen marks are on the marked paper');
+  // The same title again reuses the examination instead of making a second one.
+  const again = await call('makdive_prepare_papers', { title: 'quick QUIZ', files: [{ download_url: 'https://files.oaiusercontent.com/a', file_id: 'file_1' }], registrationNumbers: ['REG704'] });
+  assert.equal(again.json.examId, j.examId); assert.equal((await ext.listExams(U)).filter((x: any) => x.title === 'Quick quiz').length, 1);
 });
