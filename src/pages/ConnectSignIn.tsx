@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { AuthFlow } from '../components/AuthFlow';
 import { useLang } from '../i18n/useLang';
 import type { User } from '../auth/authService';
@@ -10,6 +11,8 @@ import { MAKDIVE_HOME } from '../auth/makdiveHost';
  */
 export default function ConnectSignIn({ onLoginSuccess, mode = 'connect' }: { onLoginSuccess: (user: User) => void; mode?: 'connect' | 'login' | 'signup' }) {
   const { t, lang } = useLang();
+  const [google, setGoogle] = useState(false);
+  useEffect(() => { let live = true; fetch('/api/auth/providers').then((r) => (r.ok ? r.json() : null)).then((j) => { if (live && j) setGoogle(!!j.google); }).catch(() => undefined); return () => { live = false; }; }, []);
   // On the Makdive site's own /login and /signup there is no pending request: go to the marking page afterwards.
   const here = mode === 'connect' ? `${window.location.pathname}${window.location.search}` : MAKDIVE_HOME;
   const asking = new URLSearchParams(window.location.search).has('request');
@@ -25,7 +28,7 @@ export default function ConnectSignIn({ onLoginSuccess, mode = 'connect' }: { on
           </div>
         </header>
         <section aria-label="Sign in" className="rounded-3xl border border-white/10 bg-white/[0.055] p-5 backdrop-blur-xl [--accent:#fff] [--accent-text:#fff] [--border:#3a3a3d] [--field:#0b0b0c] [--muted:#a1a1aa] [--text:#fff] [--btn-bg:#fff] [--btn-text:#000] [--btn-hover:#e5e5e5] [--btn-border:transparent]">
-          <AuthFlow t={t} locale={lang} destination={here} onLoginSuccess={onLoginSuccess} onTerms={() => { window.location.href = '/terms'; }} onPrivacy={() => { window.location.href = '/privacy'; }} />
+          <AuthFlow t={t} locale={lang} googleEnabled={google} destination={here} onLoginSuccess={onLoginSuccess} onTerms={() => { window.location.href = '/terms'; }} onPrivacy={() => { window.location.href = '/privacy'; }} />
         </section>
         {mode === 'connect' && <p className="mt-4 px-1 text-[13px] leading-5 text-neutral-500">Nothing is connected until you choose Allow.</p>}
       </div>

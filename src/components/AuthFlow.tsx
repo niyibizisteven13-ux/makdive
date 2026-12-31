@@ -12,6 +12,7 @@ export function AuthFlow({
   destination,
   onLoginSuccess,
   onCreateAccount,
+  googleEnabled = true,
   onTerms,
   onPrivacy,
 }: {
@@ -20,6 +21,8 @@ export function AuthFlow({
   destination?: string;
   onLoginSuccess: (user: User) => void;
   onCreateAccount?: () => void;
+  /** Show "Continue with Google". False when the server has no Google sign-in set up. */
+  googleEnabled?: boolean;
   onTerms: () => void;
   onPrivacy: () => void;
 }) {
@@ -173,6 +176,7 @@ export function AuthFlow({
       {step === 'mfa' && <MfaStep onDone={(next) => { window.location.href = sanitizeNext(destination ?? next); }} />}
       {step === 'start' && (
         <>
+          {googleEnabled && (
           <button type="button" className="pill" onClick={handleGoogleClick} disabled={loading} style={{ minHeight: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px' }}>
             <svg viewBox="0 0 18 18" aria-hidden="true" style={{ width: '18px', height: '18px' }}>
               <path fill="#4285F4" d="M17.64 9.2045c0-.6381-.0573-1.2518-.1636-1.8409H9v3.4814h4.8436c-.2086 1.125-.8427 2.0782-1.7959 2.7164v2.2581h2.9087c1.7018-1.5668 2.6836-3.874 2.6836-6.615z" />
@@ -182,6 +186,7 @@ export function AuthFlow({
             </svg>
             <span style={{ fontSize: '15px', fontWeight: 600 }}>{t('continueGoogle')}</span>
           </button>
+          )}
 
           <button type="button" className="pill" onClick={() => { setStep('email'); setErrorMessage(null); }} disabled={loading} style={{ minHeight: '48px', marginTop: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px' }}>
             <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>

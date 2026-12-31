@@ -12,6 +12,8 @@ import { createExamService } from './services/exams/service.js';
 import type { ExamRecord } from './services/exams/types.js';
 import { markingLimits } from './services/exams/limits.js';
 import { createExternalMarking } from './services/exams/external.js';
+import { markingAllowance, addScriptsMarked } from './services/usageLimit.js';
+import { JobError } from './services/ai/jobs/fileJobQueue.js';
 import { createNotebooks, type NotebookRecord } from './services/notebooks/service.js';
 import { signUploadLink } from './services/exams/uploadLink.js';
 import { getFileUrlSecret } from './auth/secrets.js';
@@ -43,7 +45,10 @@ export const examService = createExamService({
   visionAvailable: () => visionTarget() !== null,
   disableScanGrading: true,
   maxPages: markingLimits.maxPagesPerPaper,
-  maxCandidates: markingLimits.maxCandidates,
+  // One exam may hold at most this many scripts (default 100), and each account may mark a capped number a day (see usageLimit.ts).
+  maxCandidates: Math.min(markingLimits.maxCandidates, num(process.env.EXAM_MAX_SCRIPTS, 100)),
+  beforeAi: async (userId) => { const g = await markingAllowance(userId); if (!g.allowed) throw new JobError('MARKING_LIMIT', g.message ?? 'Daily marking limit reached.'); },
+  onUsage: (userId, u) => { if (u.what === 'mark' || u.what === 'remark') void addScriptsMarked(userId).catch(() => undefined); },
   maxBatchPages: markingLimits.maxBatchPages,
   visualEvidence: visionTarget() !== null,
   candidateConcurrency: num(process.env.EXAM_CANDIDATE_CONCURRENCY, 6),

@@ -33,6 +33,8 @@ const logErrors = (name: string, h: any) =>
     }
   };
 
+/** Which sign-in methods this server offers, so the page shows only those that work. */
+router.get('/providers', (_req, res) => res.json({ google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET), email: true }));
 router.get('/google/start', logErrors('googleStart', googleStart));
 router.get('/google/callback', logErrors('googleCallback', googleCallback));
 router.post('/email/start', otpRequestIpLimiter, otpRequestEmailLimiter, logErrors('emailStart', emailStart));
