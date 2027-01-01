@@ -40,6 +40,7 @@ const MARK_SCHEMA = {
           readingConcern: { type: ['string', 'null'] },
           mappingConcern: { type: ['string', 'null'] },
           rubricConcern: { type: ['string', 'null'] },
+          unableToAssess: { type: 'boolean' },
         },
       },
     },
@@ -49,7 +50,7 @@ const MARK_SCHEMA = {
 export interface ModelMark {
   questionId: string; answerFound: boolean; evidenceElementIds: string[]; evidenceQuotes: Array<{ elementId: string; quote: string }>;
   path: string | null; level: string | null; holisticMarks: number | null; criterionResults: Array<{ criterionId: string; awardedMarks: number; reason: string; evidenceElementIds?: string[]; pen?: string | null; note?: string | null }>;
-  feedback: string; lostMarks: string; correction?: string | null; confidence?: number; readingConcern: string | null; mappingConcern: string | null; rubricConcern: string | null;
+  feedback: string; lostMarks: string; correction?: string | null; confidence?: number; unableToAssess?: boolean; readingConcern: string | null; mappingConcern: string | null; rubricConcern: string | null;
 }
 
 export const SYSTEM = `You are an experienced examiner marking one candidate's script against the official marking scheme.
@@ -65,6 +66,7 @@ Marking rules:
 - Apply error-carried-forward rules exactly as stated: follow-through credit only where the scheme allows it.
 - Do not reward length, presentation or fluency unless the scheme assesses them.
 - Crossed-out work is not marked when a replacement attempt exists. If there are two uncrossed attempts, say so in mappingConcern.
+- UNABLE TO ASSESS: if the answer is too unclear, too incomplete or too damaged for you to judge the criteria reliably, set unableToAssess to true, give no criterion marks, and say why in readingConcern. Never invent what the student wrote and never award marks you cannot support with a quote from their writing. This is different from a clearly legible wrong answer, which is marked as wrong.
 - A reading marked UNCERTAIN may be a misread, not a mistake. Mark the most plausible reading and describe in readingConcern how a different reading would change the mark.
 - For each criterion, cite evidenceElementIds identifying the specific working that earns or loses credit. Do not invent a location when it is unclear.
 - Mark the paper as a teacher would with pen on each criterion's cited working: "underline" or "highlight" a mistake, "circle" a wrong value or a key result to check, "box" a correct final answer, or null. note: optional, at most 4 words written beside it ("sign error", "units?", "good method"), null otherwise. Use them where they help the student, not on every line.
@@ -200,6 +202,11 @@ export function finalizeQuestion(q: SchemeQuestion, allowHalf: boolean, m: Model
     if (!flags.some((x) => x.code === f.code)) flags.push(f);
   }
 
+  // The marker could not judge this answer: no marks, no criteria, and the lecturer is told. Nothing is awarded on a guess.
+  if (m.unableToAssess) {
+    awarded = null; criterionResults = []; path = null; level = null;
+    if (!flags.some((f) => f.code === 'unable_to_assess')) flags.push({ code: 'unable_to_assess', severity: 'high', detail: (m.readingConcern?.trim() || 'The answer could not be read or judged reliably, so no marks were given.').slice(0, 400) });
+  }
   // A hard-to-read answer keeps the marks the marker could justify: they stand as a proposal with a
   // high-severity flag and low confidence, so the teacher sees and can change them. (Withholding them left
   // scripts at "-/10" with no ticks even when most of the working was clear.) A zero is still held back:

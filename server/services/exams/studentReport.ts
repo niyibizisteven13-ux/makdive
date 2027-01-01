@@ -2,7 +2,7 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf
 import type { CandidateResult } from './types.js';
 import type { MarkingScheme, SchemeQuestion } from './scheme.js';
 import type { CandidateSummary } from './results.js';
-import { effectiveMarks, questionStatus } from './results.js';
+import { effectiveMarks, questionStatus, assessmentState } from './results.js';
 import { pdfSafe } from './annotate.js';
 
 /**
@@ -60,7 +60,8 @@ export async function buildStudentReport(i: StudentReportInput): Promise<Buffer>
     text(`Question ${q.number}`, { size: 12, font: bold, gap: 0 });
     // marks on the right of the title line
     const label = `${m === null ? '-' : f2(m)} / ${f2(q.maxMarks)}`; page.drawText(label, { x: M + W - bold.widthOfTextAtSize(label, 12), y: y + 15.5, size: 12, font: bold, color: m !== null && m >= q.maxMarks ? GREEN : m === 0 ? RED : INK });
-    const who = q.override ? 'Changed by the lecturer' : q.confirmed ? 'Confirmed by the lecturer' : status === 'needs_review' ? 'AI mark, flagged for the lecturer to check' : 'AI-proposed mark';
+    const as = assessmentState(q);
+    const who = as.state === 'unable' ? 'Unable to assess: there was not enough evidence, so no marks were given' : q.override ? 'Changed by the lecturer' : q.confirmed ? 'Confirmed by the lecturer' : status === 'needs_review' ? 'AI mark, flagged for the lecturer to check' : 'AI-proposed mark';
     text(who, { size: 8.5, color: q.override ? AMBER : MUTE, gap: 4 });
     if (sq?.text) text(`Asked: ${sq.text.slice(0, 420)}${sq.text.length > 420 ? '...' : ''}`, { size: 9.5, color: MUTE, gap: 4 });
     const crit = q.ai?.criterionResults ?? [];

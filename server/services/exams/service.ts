@@ -23,7 +23,7 @@ import { markCandidate } from './marking.js';
 import { matchAnswers } from './matching.js';
 import { analyzeScript, fingerprintFile, pageFacts, BLANK_INK, type ScriptCheck } from './ledger.js';
 import { buildReportData, renderExamReport, validateExamReport } from './report.js';
-import { classStatistics, currentSummaries, effectiveMarks, openFlags, schemeOf, summarizeCandidate, type CandidateSummary } from './results.js';
+import { classStatistics, currentSummaries, effectiveMarks, openFlags, schemeOf, summarizeCandidate, assessmentState, type CandidateSummary } from './results.js';
 import { changedQuestions, extractScheme, questionKey, validateScheme, type MarkingScheme } from './scheme.js';
 import { DEFAULT_PREFERENCES, type ArtifactSet, type AuditEvent, type CandidateResult, type CandidateState, type ExamEvent, type ExamRecord, type LayoutOverride, type MarkingPreferences, type MarkingRun, type MergeRecord, type PenKind, type PenMark, type QuestionResult, type SchemeVersion, type Submission } from './types.js';
 import { buildWorkbook } from './workbook.js';
@@ -31,6 +31,7 @@ import { identityFromPaper, isPlaceholderId, sameName, resolveIdentity, testFrom
 import { buildMergedPdf, planMerge, type PageRef } from './merge.js';
 import { proposeGroups, stagesOf, labelsIn, continuityOk, AI_GROUP_SYSTEM, AI_GROUP_SCHEMA, type WorkflowException, type ScriptDigest } from './workflow.js';
 import { correctionLines, type CorrectionRecord } from './corrections.js';
+import { accuracyReport, accuracyByCourse } from './accuracy.js';
 import { buildStudentReport } from './studentReport.js';
 import { qualityOf } from './quality.js';
 import { gradeFor } from '../records/service.js';
@@ -610,7 +611,8 @@ export function createExamService(deps: ExamDeps) {
       return { submissionId: sub.id, candidateId: sub.candidateId, candidateName: sub.candidateName ?? null, pages: sub.pages, readPages: mine.filter((p) => p.read).length, phase,
         error: sub.state === 'failed' ? (sub.error?.message ?? 'Processing failed.') : null, boundary: sub.boundary?.source ?? 'file',
         check: { status: check.status, issues: check.issues.filter((i) => i.severity !== 'info' || check.issues.length <= 6).slice(0, 12), questions: check.questions, pages: check.pages },
-        total: sum ? sum.total : null, maxTotal: sum ? sum.maxTotal : null, quality };
+        total: sum ? sum.total : null, maxTotal: sum ? sum.maxTotal : null, quality,
+        states: res ? (() => { const st = res.questions.map((q) => ({ n: q.number, ...assessmentState(q) })); return { verified: st.filter((x) => x.state === 'verified').length, review: st.filter((x) => x.state === 'review').length, unable: st.filter((x) => x.state === 'unable').length, unableQuestions: st.filter((x) => x.state === 'unable').map((x) => x.n), reviewQuestions: st.filter((x) => x.state === 'review').map((x) => x.n) }; })() : null };
     });
     const real = scripts.filter((s) => s.pages > 0);
     const totalPages = exam.submissions.filter((s) => !s.fromChat).reduce((a, s) => a + s.pages, 0);
@@ -1011,6 +1013,27 @@ export function createExamService(deps: ExamDeps) {
     const { summaries: list, scheme, failed } = currentSummaries(e);
     return { list, scheme, failed, stats: scheme ? classStatistics(list, scheme, e.passPercent, failed.length) : null };
   }
+
+  // ── Accuracy laboratory: human marks kept apart from the results, compared with the AI's own marks ──────────────────────────────────────────────────
+  async function recordHumanMarks(userId: string, examId: string, rows: Array<{ registrationNumber: string; marks: Array<{ question: string; marks: number }> }>, opts: { replace?: boolean } = {}) {
+    const exam = await load(userId, examId); assertActive(exam); const scheme = confirmedScheme(exam)?.scheme;
+    if (!scheme) throw new ExamInputError('NO_SCHEME', 'The examination needs a confirmed marking scheme before human marks can be compared.', 409);
+    const humans: Record<string, Record<string, number>> = opts.replace ? {} : JSON.parse(JSON.stringify(exam.lab?.humanMarks ?? {}));
+    const unmatched: string[] = []; const invalid: string[] = []; const ignored = new Set<string>(); let recorded = 0; const scripts = new Set<string>();
+    for (const row of rows) {
+      const sub = findSub(exam, row.registrationNumber); if (!sub) { unmatched.push(row.registrationNumber); continue; }
+      const k = sub.candidateId.toLowerCase().replace(/[^a-z0-9]/g, '');
+      for (const m of row.marks) {
+        const sq = findQuestion(scheme, m.question); if (!sq) { ignored.add(m.question); continue; }
+        if (!Number.isFinite(m.marks) || m.marks < 0 || m.marks > sq.maxMarks) { invalid.push(`${sub.candidateId} question ${sq.number}: ${m.marks} is outside 0 to ${sq.maxMarks}`); continue; }
+        (humans[k] ??= {})[sq.number] = m.marks; recorded++; scripts.add(sub.candidateId);
+      }
+    }
+    await mutate(userId, examId, (e) => { e.lab = { humanMarks: humans, importedAt: now(), by: userId }; });
+    return { recorded, scripts: scripts.size, unmatched: [...new Set(unmatched)].slice(0, 30), ignoredQuestions: [...ignored], invalid: invalid.slice(0, 20) };
+  }
+  async function accuracy(userId: string, examId: string) { return accuracyReport(await load(userId, examId)); }
+  async function accuracyAcrossExams(userId: string) { return accuracyByCourse(await deps.store.list(userId, 200)); }
 
   /** How many decisions are remembered for this lecturer, and deleting them all. */
   async function correctionMemory(userId: string) { return { remembered: deps.corrections ? (await deps.corrections.list(userId, 5000)).length : 0 }; }
@@ -1556,12 +1579,13 @@ export function createExamService(deps: ExamDeps) {
       const said = sub.testName?.course; const mine = courseCodeOf(exam.course) ?? courseCodeOf(exam.title);
       if (said && mine && said !== mine) exceptions.push({ candidateId: sc.candidateId, type: 'different_test', detail: `This paper says ${said}${sub.testName?.title ? ` (${sub.testName.title})` : ''}, but this examination is ${mine}. It may belong to another examination.`, action: 'Check the paper. If it is in the wrong examination, upload it to the right one.' });
       if (!sub.fromChat && isPlaceholderSub(sub)) exceptions.push({ candidateId: sc.candidateId, type: 'unidentified', detail: 'No registration number or name could be read on this paper, so it has a made-up label.', action: 'Tell Makdive who this is (or merge it into the student it belongs to).' });
+      if (sc.states?.unable) exceptions.push({ candidateId: sc.candidateId, type: 'unable_to_assess', detail: `Question${sc.states.unableQuestions.length === 1 ? '' : 's'} ${sc.states.unableQuestions.join(', ')} could not be assessed (unclear or too little evidence), so no marks were given.`, action: 'Read the answer on the scan and set the mark yourself.' });
       const bad = sc.check.issues.filter((i) => i.severity !== 'info'); if (sc.phase === 'done' && bad.length) { const miss = bad.find((i) => i.code === 'missing_page'); exceptions.push({ candidateId: sc.candidateId, type: miss ? 'missing_page' : 'needs_review', detail: bad.slice(0, 2).map((i) => i.detail).join(' '), action: miss ? 'Find the missing page and add it (or merge it in).' : 'Check the flagged pages or answers.' }); }
     }
     const g = await Promise.resolve(proposeGroups(exam, isPlaceholderSub, (id) => isReleased(exam.results[id]))).then((x) => x.filter((y) => y.certainty === 'suggested'));
     for (const s of g) exceptions.push({ candidateId: wfLabel(exam, s.primary), type: 'possible_continuation', detail: exam.workflow?.suggestions?.find((x) => x.primaryId === s.primary && s.members.some((m) => x.memberIds.includes(m)))?.reason ?? s.reason, action: 'Merge them if they are the same student (Merge Scripts), otherwise leave them.', members: s.members.map((m) => wfLabel(exam, m)) });
     const { summaries } = currentSummaries(exam);
-    const students = summaries.map((s) => ({ candidateId: s.candidateId, pages: exam.submissions.find((x) => x.id === s.submissionId)?.pages ?? 0, total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, markedPaper: !!latest?.candidatePdfs?.[s.submissionId], needsLook: s.openFlags > 0, quality: p.scripts.find((x) => x.submissionId === s.submissionId)?.quality ? { overall: p.scripts.find((x) => x.submissionId === s.submissionId)!.quality!.overall, lowest: p.scripts.find((x) => x.submissionId === s.submissionId)!.quality!.lowest } : null }));
+    const students = summaries.map((s) => ({ candidateId: s.candidateId, pages: exam.submissions.find((x) => x.id === s.submissionId)?.pages ?? 0, total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, markedPaper: !!latest?.candidatePdfs?.[s.submissionId], needsLook: s.openFlags > 0, states: p.scripts.find((x) => x.submissionId === s.submissionId)?.states ?? null, quality: p.scripts.find((x) => x.submissionId === s.submissionId)?.quality ? { overall: p.scripts.find((x) => x.submissionId === s.submissionId)!.quality!.overall, lowest: p.scripts.find((x) => x.submissionId === s.submissionId)!.quality!.lowest } : null }));
     const stages = stagesOf(exam, isPlaceholderSub, exceptions.length);
     const pendingWork = exam.submissions.some((s) => !s.fromChat && s.via !== 'ai_app' && !exam.results[s.id] && s.state !== 'failed') || running || stages.marking > 0;
     const busy = workflowsRunning.has(`${userId}:${examId}`);
@@ -1930,7 +1954,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
+    recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }

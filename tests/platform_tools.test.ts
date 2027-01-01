@@ -87,3 +87,12 @@ test('the one-command tool: with no scheme it asks for one and starts nothing; t
   const t = (await rpc('tools/list')).tools.find((x: any) => x.name === 'makdive_mark_all_students'); assert.equal(t.annotations.readOnlyHint, false); assert.equal(t.annotations.destructiveHint, false, 'marking is not destructive: no confirmation prompt is asked for it');
   assert.ok((await call('makdive_mark_all_students', { examId: bare.examId, waitSeconds: 0 }, { userId: 'someone-else', scopes: new Set([SCOPE_EXAMS_MARK]) })).isError);
 });
+
+test('accuracy laboratory tools: saving human marks and reading the report are plain, honest and owner-only', async () => {
+  const { externalMarking: ext } = await import('../server/runtime.ts') as any; const bare = await ext.createExam(U, { title: 'Lab exam' });
+  const tools = (await rpc('tools/list')).tools; assert.equal(tools.find((x: any) => x.name === 'makdive_record_human_marks').annotations.readOnlyHint, false); assert.equal(tools.find((x: any) => x.name === 'makdive_accuracy_report').annotations.readOnlyHint, true);
+  const noScheme = data(await call('makdive_record_human_marks', { examId: bare.examId, rows: [{ registrationNumber: 'R1', marks: [{ question: '1', marks: 2 }] }] })); assert.equal(noScheme.ok, false); assert.match(noScheme.error, /confirmed marking scheme/);
+  const rep = data(await call('makdive_accuracy_report', { examId: bare.examId })); assert.equal(rep.sample.level, 'none'); assert.match(rep.sample.note, /No comparisons yet/);
+  assert.ok(Array.isArray(data(await call('makdive_accuracy_report', {})).byCourse));
+  assert.ok((await call('makdive_accuracy_report', { examId: bare.examId }, { userId: 'someone-else', scopes: new Set([SCOPE_EXAMS_MARK]) })).isError);
+});

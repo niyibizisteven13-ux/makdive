@@ -1,5 +1,5 @@
 import type { ExamRecord } from './types.js';
-import { currentSummaries, effectiveMarks, openFlags } from './results.js';
+import { assessmentState, currentSummaries, effectiveMarks, openFlags } from './results.js';
 import { isReleased } from './service.js';
 
 /**
@@ -42,7 +42,7 @@ export function overviewOf(exam: ExamRecord, shareLinks = 0): ExamOverview {
   return { examId: exam.id, title: exam.title, course: exam.course ?? null, stage, scripts, marked, notMarked, failed, needsReview, approved, released, shareLinks, average, passRate, nextSteps: next };
 }
 
-export interface ReviewItem { registrationNumber: string; question: string; marks: number | null; maxMarks: number; why: string[]; }
+export interface ReviewItem { registrationNumber: string; question: string; marks: number | null; maxMarks: number; state: 'review' | 'unable'; why: string[]; }
 /** Everything the lecturer should look at, most serious first. */
 export function reviewQueue(exam: ExamRecord): ReviewItem[] {
   const out: Array<ReviewItem & { rank: number }> = [];
@@ -50,10 +50,10 @@ export function reviewQueue(exam: ExamRecord): ReviewItem[] {
     const r = exam.results[s.id]; if (!r || isReleased(r)) continue;
     for (const q of r.questions) {
       if (q.confirmed || q.override) continue;
-      const flags = openFlags(q); const why = flags.map((f) => `${f.severity}: ${f.detail}`); if (lowConfidence(q)) why.push('low confidence');
+      const st = assessmentState(q); const flags = openFlags(q); const why = st.state === 'unable' ? st.why : flags.map((f) => `${f.severity}: ${f.detail}`); if (lowConfidence(q)) why.push('low confidence');
       if (effectiveMarks(q) === null) why.push('no mark yet');
       if (!why.length) continue;
-      out.push({ registrationNumber: s.candidateId, question: q.number, marks: effectiveMarks(q), maxMarks: q.maxMarks, why: why.slice(0, 4), rank: flags.some((f) => f.severity === 'high') ? 0 : effectiveMarks(q) === null ? 1 : 2 });
+      out.push({ registrationNumber: s.candidateId, question: q.number, marks: effectiveMarks(q), maxMarks: q.maxMarks, state: st.state === 'unable' ? 'unable' : 'review', why: why.slice(0, 4), rank: st.state === 'unable' ? -1 : flags.some((f) => f.severity === 'high') ? 0 : effectiveMarks(q) === null ? 1 : 2 });
     }
   }
   return out.sort((a, b) => a.rank - b.rank).slice(0, 200).map(({ rank: _r, ...x }) => x);

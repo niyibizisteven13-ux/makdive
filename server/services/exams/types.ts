@@ -17,7 +17,7 @@ export type ResultStatus = 'provisional' | 'needs_review' | 'user_corrected' | '
 export type ReviewFlagCode =
   | 'unreadable_handwriting' | 'uncertain_reading' | 'recognition_disagreement' | 'mapping_uncertain'
   | 'unsupported_justification' | 'marks_inconsistent' | 'missing_evidence' | 'transcription_affects_mark'
-  | 'rubric_ambiguity' | 'no_answer_found' | 'multiple_attempts' | 'scheme_changed' | 'marking_failed' | 'second_opinion_differs';
+  | 'rubric_ambiguity' | 'no_answer_found' | 'multiple_attempts' | 'scheme_changed' | 'marking_failed' | 'second_opinion_differs' | 'unable_to_assess';
 
 export interface ReviewFlag { code: ReviewFlagCode; severity: 'medium' | 'high'; detail: string }
 
@@ -324,6 +324,8 @@ export interface ExamRecord extends OwnedRecord {
   idLabel?: string;
   /** The page ledger: every page of every script. Built after upload, filled in as pages are read. */
   pages?: PageEntry[];
+  /** Marks a human examiner gave to scripts Makdive also marked, kept apart from the results and used only to measure accuracy. */
+  lab?: { humanMarks: Record<string, Record<string, number>>; importedAt: string; by: string };
   /** The one-command workflow ("Mark all students"): where it is, and what it did on the way. */
   workflow?: { state: 'reading' | 'grouping' | 'marking' | 'done' | 'failed'; engine: 'makdive' | 'chat'; startedAt: string; finishedAt?: string; merged: Array<{ candidateId: string; pages: number; reason: string }>; /** Scripts that may belong together but were not proven, with the reasons found (the AI's reading included). */ suggestions?: Array<{ primaryId: string; memberIds: string[]; reason: string }>; error?: string };
   /** Merges of scripts into one student's script, newest last. An undone merge stays listed. */

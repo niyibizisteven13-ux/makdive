@@ -134,3 +134,25 @@ export function currentSummaries(exam: ExamRecord): { summaries: CandidateSummar
     .sort((a, b) => a.candidateId.localeCompare(b.candidateId, undefined, { numeric: true, sensitivity: 'base' }));
   return { summaries, scheme, failed: exam.submissions.filter((s) => s.state === 'failed' && !exam.results[s.id]) };
 }
+
+
+/**
+ * The three honest states of one question's marking:
+ *  verified: the AI's mark passed every check the code can make (nothing flagged, confident, supported by a matching quote, any second marking agreed), or the lecturer decided it;
+ *  review:   something is doubtful (a flag, low confidence, a second marking that differs, a reading that could change the mark): the lecturer should look;
+ *  unable:   there was not enough evidence to judge the answer, so no marks were given.
+ * "Verified" means checked by the code, not proved correct.
+ */
+export type AssessmentState = 'verified' | 'review' | 'unable';
+export function assessmentState(q: QuestionResult): { state: AssessmentState; by: 'lecturer' | 'checks' | null; why: string[] } {
+  if (q.override || q.confirmed) return { state: 'verified', by: 'lecturer', why: [q.override ? 'The lecturer set this mark.' : 'The lecturer confirmed this mark.'] };
+  if (!q.ai) return { state: 'review', by: null, why: ['Not marked yet.'] };
+  const flags = q.ai.reviewFlags;
+  if (flags.some((f) => f.code === 'unable_to_assess') || (q.ai.awardedMarks === null && flags.some((f) => f.code === 'unreadable_handwriting'))) return { state: 'unable', by: null, why: flags.filter((f) => f.code === 'unable_to_assess' || f.code === 'unreadable_handwriting').map((f) => f.detail).slice(0, 2) };
+  const why: string[] = flags.map((f) => f.detail).slice(0, 3);
+  if (q.ai.awardedMarks === null) why.push('No valid mark.');
+  if (q.ai.confidence && q.ai.confidence.level !== 'high') why.push(`Confidence is ${q.ai.confidence.level}.`);
+  if (q.ai.secondOpinion && !q.ai.secondOpinion.agreed) why.push('A second marking differed.');
+  if ((q.ai.awardedMarks ?? 0) > 0 && !q.ai.evidenceQuotes.some((x) => x.verified) && q.ai.answerFound) why.push('No quote from the script backs the mark.');
+  return why.length ? { state: 'review', by: null, why } : { state: 'verified', by: 'checks', why: ['Passed every automatic check.'] };
+}

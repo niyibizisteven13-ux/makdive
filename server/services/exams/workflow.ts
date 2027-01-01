@@ -50,7 +50,7 @@ export function proposeGroups(exam: ExamRecord, isPlaceholder: (s: Submission) =
 }
 
 export interface WorkflowStages { received: number; identified: number; pagesTotal: number; pagesOrganized: number; merged: number; marking: number; marksSaved: number; annotated: number; completed: number; exceptions: number }
-export interface WorkflowException { candidateId: string | null; type: 'no_scheme' | 'unidentified' | 'possible_continuation' | 'failed' | 'needs_review' | 'missing_page' | 'not_marked' | 'marked_paper_pending' | 'different_test'; detail: string; action: string; members?: string[] }
+export interface WorkflowException { candidateId: string | null; type: 'no_scheme' | 'unidentified' | 'possible_continuation' | 'failed' | 'needs_review' | 'missing_page' | 'not_marked' | 'marked_paper_pending' | 'different_test' | 'unable_to_assess'; detail: string; action: string; members?: string[] }
 
 export function stagesOf(exam: ExamRecord, isPlaceholder: (s: Submission) => boolean, exceptions: number): WorkflowStages {
   const subs = exam.submissions.filter((s) => !s.fromChat); const latest = exam.artifacts.find((a) => a.status === 'ready');

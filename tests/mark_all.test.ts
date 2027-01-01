@@ -25,7 +25,7 @@ test.after(async () => { await queue.stop(); await fs.rm(root, { recursive: true
 
 const textOf = (req: ProviderRequest) => req.messages.map((m) => (typeof m.content === 'string' ? m.content : (m.content as any[]).map((c) => c.text ?? '').join(''))).join('\n');
 /** What the stand-in reader "sees" on page n of the script being processed. */
-const reader = { reads: [] as number[], printed: (n: number): number | null => n, printedFor: (_k: number): string | null => null as string | null, failAt: null as number | null, failOnce: true, qLines: (n: number): string[] => n === 1 ? ['1) first answer is here'] : n === 2 ? ['2) working starts here', 'line of working'] : ['more working continues', 'still the same answer'], marks: 0, aiGroups: (_l: string[], _p: string): Array<{ scripts: string[]; confidence: number; evidence: string }> => [], prompts: [] as string[], starts: [] as string[] };
+const reader = { reads: [] as number[], printed: (n: number): number | null => n, printedFor: (_k: number): string | null => null as string | null, failAt: null as number | null, failOnce: true, qLines: (n: number): string[] => n === 1 ? ['1) first answer is here'] : n === 2 ? ['2) working starts here', 'line of working'] : ['more working continues', 'still the same answer'], marks: 0, unable: [] as string[], aiGroups: (_l: string[], _p: string): Array<{ scripts: string[]; confidence: number; evidence: string }> => [], prompts: [] as string[], starts: [] as string[] };
 const scriptIndexOf = async (req: ProviderRequest): Promise<number> => { const m = /data:image\/(?:png|jpeg);base64,([A-Za-z0-9+\/=]+)/.exec(JSON.stringify(req.messages)); if (!m) return 1; const meta = await sharp(Buffer.from(m[1], 'base64')).metadata(); const ratio = (meta.height ?? 1) / (meta.width ?? 1); return [1, 2, 3].map((k) => [k, Math.abs(ratio - (880 + 40 * k) / 640)] as const).sort((a, b) => a[1] - b[1])[0][0]; };
 const adapter: ProviderAdapter = { name: 'stand-in', async *stream(req) {
   const sys = typeof req.messages[0].content === 'string' ? req.messages[0].content : ''; let out: unknown;
@@ -47,6 +47,7 @@ const adapter: ProviderAdapter = { name: 'stand-in', async *stream(req) {
     const critIds = (q: string) => [...prompt.matchAll(new RegExp(`- (${q}-[\\w-]+) \\[(\\w+)\\]`, 'g'))].map((m) => m[1]);
     out = { questions: ids.map((q) => { const ev = lines.find((l) => /answer|working/.test(l.text)) ?? lines[0]; return { questionId: q, answerFound: !!ev, evidenceElementIds: ev ? [ev.id] : [], evidenceQuotes: ev ? [{ elementId: ev.id, quote: ev.text }] : [], path: null, level: null, holisticMarks: null, criterionResults: critIds(q).map((c) => ({ criterionId: c, awardedMarks: 2, reason: 'Correct' })), feedback: 'Well done.', lostMarks: '', correction: null, confidence: 0.9, readingConcern: null, mappingConcern: null, rubricConcern: null }; }) };
   } else throw new Error(`unexpected request: ${sys.slice(0, 50)}`);
+  if (reader.unable.length && (out as any)?.questions) for (const qq of (out as any).questions) if (reader.unable.includes(qq.questionId)) Object.assign(qq, { unableToAssess: true, criterionResults: [], readingConcern: 'The pencil is too faint to read.', feedback: '', lostMarks: '', confidence: 0.2 });
   yield { type: 'text', text: JSON.stringify(out) }; yield { type: 'usage', input: 10, output: 5 };
 } };
 const target = { adapter, model: 'stand-in', fallbackModel: null };
@@ -143,7 +144,7 @@ test('an exam with no confirmed scheme asks for it instead of guessing, and an a
 });
 
 const firstPageLines = (header: string[]) => (k: number) => (k === 1 ? [...header, '1) answer one'] : k === 2 ? ['2) answer two', '3) answer three'] : ['4) answer four']);
-const resetReader = () => { reader.reads = []; reader.marks = 0; reader.failAt = null; reader.printedFor = () => null; reader.aiGroups = () => []; };
+const resetReader = () => { reader.unable = []; reader.reads = []; reader.marks = 0; reader.failAt = null; reader.printedFor = () => null; reader.aiGroups = () => []; };
 
 test('the AI recognises the continuation pages; the merge happens only because the question numbers also run on in the writing', { timeout: 180_000 }, async () => {
   resetReader(); reader.qLines = firstPageLines([]); let prompt = '';
@@ -275,4 +276,63 @@ test('lecturer agreement: how many of the decided marks were kept and how many c
   assert.equal(rep.agreement, null, 'nothing decided yet, nothing claimed');
   await exams.overrideMark(U, e.id, { submission: REG, question: '1' }, { marks: 1, reason: 'missing unit' }); await exams.confirmResults(U, e.id, { submission: REG, question: '2' }); await exams.confirmResults(U, e.id, { submission: REG, question: '3' });
   rep = await exams.workflowReport(U, e.id); assert.deepEqual({ d: rep.agreement.decided, k: rep.agreement.kept, c: rep.agreement.changed, p: rep.agreement.keptPercent, m: rep.agreement.meanChange }, { d: 3, k: 2, c: 1, p: 67, m: 1 }); assert.match(rep.agreement.note, /not proof/);
+});
+
+import { assessmentState } from '../server/services/exams/results.js';
+import { accuracyReport, metricsOf, sampleNote, accuracyByCourse } from '../server/services/exams/accuracy.js';
+
+test('three states per question: verified (checked by code or decided by the lecturer), review, unable to assess', () => {
+  const ok = qr('1', 2, 2); const quote = (q: any) => ({ ...q, ai: { ...q.ai, evidenceQuotes: [{ elementId: 'e1', quote: 'x', verified: true }] } });
+  assert.equal(assessmentState(quote(ok) as any).state, 'verified'); assert.equal(assessmentState(quote(ok) as any).by, 'checks'); assert.equal(assessmentState(ok as any).state, 'review', 'a mark with no quote from the script behind it is not verified');
+  const noQuote = qr('1', 2, 2, { ai: { evidenceQuotes: [] } }); assert.equal(assessmentState(noQuote as any).state, 'review', 'marks with no matching quote are not verified');
+  const lowc = qr('1', 2, 2, { ai: { confidence: { level: 'low', score: 0.3, basis: [] } } }); assert.equal(assessmentState({ ...lowc, ai: { ...lowc.ai, evidenceQuotes: [{ elementId: 'e1', quote: 'x', verified: true }] } } as any).state, 'review');
+  const diff = qr('1', 2, 2, { ai: { evidenceQuotes: [{ elementId: 'e1', quote: 'x', verified: true }], secondOpinion: { awardedMarks: 0, agreed: false } } }); assert.equal(assessmentState(diff as any).state, 'review');
+  const flagged = qr('1', 2, 2, { ai: { evidenceQuotes: [{ elementId: 'e1', quote: 'x', verified: true }], reviewFlags: [{ code: 'uncertain_reading', severity: 'medium', detail: 'maybe a 7' }] } }); assert.equal(assessmentState(flagged as any).state, 'review');
+  const unable = qr('1', 2, 0, { ai: { awardedMarks: null, reviewFlags: [{ code: 'unable_to_assess', severity: 'high', detail: 'too faint' }] } }); assert.equal(assessmentState(unable as any).state, 'unable');
+  const decided = { ...unable, override: { marks: 1, reason: 'read it on the scan', by: 'u', at: 'x', rubricConflict: null } }; assert.deepEqual([assessmentState(decided as any).state, assessmentState(decided as any).by], ['verified', 'lecturer'], 'once the lecturer decides, it is settled');
+  assert.equal(assessmentState({ ...ok, ai: null } as any).state, 'review');
+});
+
+test('UNABLE TO ASSESS: the AI gives no marks and says why; the script cannot complete or be released until the lecturer decides; it is never a cross', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = firstPageLines([]); reader.unable = ['Q2'];
+  const examId = await upload('unable', [REG]); await exams.markAll(U, examId); const rep = await waitReport(examId); reader.unable = [];
+  const e = await exams.load(U, examId); const res = Object.values(e.results)[0] as any; const q2 = res.questions.find((x: any) => x.number === '2');
+  assert.equal(q2.ai.awardedMarks, null, 'no marks on a guess'); assert.deepEqual(q2.ai.criterionResults, []); assert.ok(q2.ai.reviewFlags.some((f: any) => f.code === 'unable_to_assess' && /too faint/.test(f.detail)));
+  assert.equal(assessmentState(q2).state, 'unable'); for (const n of ['1', '3', '4']) assert.notEqual(assessmentState(res.questions.find((x: any) => x.number === n)).state, 'unable');
+  assert.equal(rep.students[0].complete, false, 'the script is not complete'); assert.equal(rep.students[0].total, 6, 'the total counts only what was marked'); assert.equal(rep.students[0].states.unable, 1); assert.deepEqual(e.submissions[0] && (await exams.processing(U, examId)).scripts[0].states.unableQuestions, ['2']);
+  const ex = rep.exceptions.find((x: any) => x.type === 'unable_to_assess'); assert.ok(ex); assert.match(ex.detail, /Question 2 could not be assessed/); assert.match(ex.action, /set the mark yourself/);
+  const rel = await exams.release(U, examId, [REG]); assert.ok(rel.skipped.some((x: any) => /question 2 has no mark/.test(x.reason)), 'cannot be released with a question nobody has judged');
+  // the review queue lists it first and says it is unable, not merely doubtful
+  const { reviewQueue } = await import('../server/services/exams/overview.js'); const q = reviewQueue(e as any); assert.equal(q[0].state, 'unable'); assert.equal(q[0].question, '2');
+  // the lecturer decides, and it becomes verified
+  await exams.overrideMark(U, examId, { submission: REG, question: '2' }, { marks: 2, reason: 'read it on the scan: correct' }); const after = await exams.load(U, examId); assert.equal(assessmentState((Object.values(after.results)[0] as any).questions.find((x: any) => x.number === '2')).by, 'lecturer');
+});
+
+test('ACCURACY LABORATORY: human marks are kept apart, compared with the AI\u2019s first marks, and reported with the sample size and what the warnings caught', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = firstPageLines([]); const examId = await upload('lab', [REG]); await exams.markAll(U, examId); await waitReport(examId);
+  assert.equal((await exams.accuracy(U, examId)).sample.level, 'none', 'before any human marks, nothing is claimed');
+  const r = await exams.recordHumanMarks(U, examId, [{ registrationNumber: REG, marks: [{ question: '1', marks: 2 }, { question: '2', marks: 2 }, { question: '3', marks: 1 }, { question: '4', marks: 0 }, { question: '9', marks: 1 }, { question: '2b', marks: 1 }] }, { registrationNumber: 'NOBODY', marks: [{ question: '1', marks: 1 }] }].slice(0, 1) as any);
+  assert.equal(r.recorded, 4); assert.deepEqual(r.ignoredQuestions.sort(), ['2b', '9']); const bad = await exams.recordHumanMarks(U, examId, [{ registrationNumber: 'NOBODY', marks: [{ question: '1', marks: 1 }] }, { registrationNumber: REG, marks: [{ question: '1', marks: 7 }] }]); assert.deepEqual(bad.unmatched, ['NOBODY']); assert.match(bad.invalid[0], /7 is outside 0 to 2/); assert.equal(bad.recorded, 0);
+  const total = (await exams.workflowReport(U, examId)).students[0].total; assert.equal(total, 8, 'human marks never change the results');
+  const rep = await exams.accuracy(U, examId); const o = rep.overall;
+  assert.equal(o.comparisons, 4); assert.equal(o.exactPercent, 50); assert.equal(o.closePercent, 50); assert.equal(o.meanAbsoluteError, 0.75); assert.equal(o.bias, 0.75, 'the AI marked higher than the human on average'); assert.equal(o.overMarkedPercent, 50); assert.equal(o.underMarkedPercent, 0);
+  assert.equal(o.warnings.disagreements, 2); assert.equal(o.warnings.caught, 2, 'the stand-in cites no quote from the script, so both questions were already in review'); assert.equal(o.warnings.caughtPercent, 100); assert.ok(o.warnings.flaggedPairs >= 2);
+  assert.deepEqual(rep.perQuestion.map((x: any) => [x.question, x.exactPercent]), [['1', 100], ['2', 100], ['3', 0], ['4', 0]]); assert.equal(rep.biggestDisagreements[0].question, '4'); assert.equal(rep.biggestDisagreements[0].human, 0); assert.equal(rep.biggestDisagreements.length, 2);
+  assert.equal(rep.totals.scripts, 1); assert.equal(rep.totals.within5PercentOfMax, 0); assert.equal(rep.totals.meanAbsoluteDifference, 3);
+  assert.equal(rep.sample.level, 'too_few'); assert.match(rep.sample.note, /too few to conclude/); assert.match(rep.note, /first marks, before any change/);
+  // the AI's first marks are what is compared, even after the lecturer changes a mark
+  await exams.overrideMark(U, examId, { submission: REG, question: '3' }, { marks: 1, reason: 'agreed with the examiner' }); assert.equal((await exams.accuracy(U, examId)).overall.bias, 0.75, 'changing the mark afterwards does not improve the AI\u2019s score');
+  // replace, and who may see it
+  await exams.recordHumanMarks(U, examId, [{ registrationNumber: REG, marks: [{ question: '1', marks: 2 }] }], { replace: true }); assert.equal((await exams.accuracy(U, examId)).overall.comparisons, 1);
+  await assert.rejects(exams.accuracy('someone-else', examId), (x: any) => x.status === 404); await assert.rejects(exams.recordHumanMarks('someone-else', examId, []), (x: any) => x.status === 404);
+  const bare = await exams.createExam(U, { title: 'no scheme' }); await assert.rejects(exams.recordHumanMarks(U, bare.id, [{ registrationNumber: REG, marks: [{ question: '1', marks: 1 }] }]), (x: any) => x.code === 'NO_SCHEME');
+});
+
+test('accuracy measures: sample wording, by course, and no division by zero', () => {
+  assert.equal(sampleNote(0).level, 'none'); assert.equal(sampleNote(12).level, 'too_few'); assert.equal(sampleNote(80).level, 'indicative'); assert.equal(sampleNote(400).level, 'useful'); assert.match(sampleNote(400).note, /says nothing about other subjects/);
+  const empty = metricsOf([]); assert.equal(empty.exactPercent, null); assert.equal(empty.meanAbsoluteError, null);
+  const unassessed = metricsOf([{ candidateId: 'a', question: '1', max: 2, ai: null, human: 2, flagged: true, state: 'unable', why: '' }]); assert.equal(unassessed.comparisons, 0); assert.equal(unassessed.unassessed, 1, 'an answer the AI would not judge is counted, not scored as wrong');
+  const mk = (title: string, course: string, ai: number) => ({ id: title, title, course, submissions: [{ id: 's', candidateId: 'R1', fileId: 'f' }], results: { s: { questions: [{ number: '1', maxMarks: 4, ai: { awardedMarks: ai, reviewFlags: [], confidence: { level: 'high', score: 0.9, basis: [] }, evidenceQuotes: [{ verified: true }], answerFound: true }, override: null, confirmed: null, history: [] }] } }, lab: { humanMarks: { r1: { '1': 3 } }, importedAt: 'x', by: 'u' }, audit: [] }) as any;
+  const courses = accuracyByCourse([mk('ECO2131 Test 1', 'ECO2131', 3), mk('ECO2131 Test 2', 'ECO2131', 4), mk('MTH1010 Quiz', 'MTH1010', 3)]); assert.deepEqual(courses.map((c) => c.course).sort(), ['ECO2131', 'MTH1010']); assert.equal(courses.find((c) => c.course === 'ECO2131')!.metrics.comparisons, 2); assert.equal(courses.find((c) => c.course === 'ECO2131')!.metrics.exactPercent, 50);
+  assert.equal(accuracyReport(mk('x', 'ECO2131', 3)).overall.exactPercent, 100);
 });
