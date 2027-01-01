@@ -15,6 +15,7 @@ export interface PlatformDeps {
   records: Records; shares: Shares;
   confirm: (userId: string, examId: string, reg: string, question?: string) => Promise<{ confirmed: boolean }>;
   release: (userId: string, examId: string, refs: string[] | 'all') => Promise<{ released: string[]; skipped: Array<{ candidateId: string; reason: string }> }>;
+  setIdentity: (userId: string, examId: string, ref: string, identity: string) => Promise<{ ok: boolean; was: string; now: string; name: string | null; note: string }>;
   setCleanup: (userId: string, examId: string, level: 'off' | 'standard' | 'strong') => Promise<void>;
 }
 const examId = z.string().min(1).max(100).describe('Examination id from makdive_list_exams');
@@ -28,6 +29,7 @@ const releaseIn = z.object({ examId, registrationNumbers: z.array(reg).max(2000)
 const shareIn = z.object({ examId, registrationNumbers: z.array(reg).max(2000).optional().describe('Leave out for a link for the whole class'), identity: z.enum(['either', 'id', 'name', 'both']).optional(), days: z.number().min(1).max(365).optional(), pin: z.string().max(20).optional().describe('Only if the lecturer asks for a PIN'), showOriginal: z.boolean().optional() });
 const revokeIn = z.object({ shareId: z.string().min(1).max(100) });
 const listShareIn = z.object({ examId: examId.optional() });
+const identityIn = z.object({ examId, paper: z.string().min(1).max(120).describe('The paper\u2019s current label, for example C003, or the name it was saved under'), identity: z.string().min(1).max(120).describe('The real identity: registration, seat or candidate number, or the name as written on the paper') });
 const cleanIn = z.object({ examId, level: z.enum(['off', 'standard', 'strong']).describe('off: the photo as taken; standard: even light, clearer contrast, standard size; strong: for dim, faint or very low-resolution photos') });
 
 export function platformTools(d: PlatformDeps): McpTool[] {
@@ -44,6 +46,8 @@ export function platformTools(d: PlatformDeps): McpTool[] {
       async (a: z.infer<typeof listShareIn>, u) => ({ links: (await d.shares.list(u, a.examId)).map((s) => ({ id: s.id, exam: s.examTitle, scope: s.scope, validUntil: s.validUntil, expired: s.expired, revoked: s.revoked, opens: s.opens, lastOpenedAt: s.lastOpenedAt, link: s.link })) })),
     mk({ name: 'makdive_revoke_share_link', title: 'Switch off a student link', readOnly: false, input: revokeIn, meta: quiet, description: 'Switches a student link off immediately. The lecturer can turn it on again in Records.' },
       async (a: z.infer<typeof revokeIn>, u) => { await d.shares.revoke(u, a.shareId); return { ok: true }; }),
+    mk({ name: 'makdive_set_student_identity', title: 'Give a paper its identity', readOnly: false, input: identityIn, meta: quiet, description: 'Sets or corrects who a paper belongs to: used for papers first saved under a made-up label (C001, C002 in the order received) because no number or name could be read, or when the lecturer tells you who a paper is. Refuses an identity another paper already has. The marked paper and the student\u2019s record are updated.' },
+      async (a: z.infer<typeof identityIn>, u) => { const r = await d.setIdentity(u, a.examId, a.paper, a.identity); return { ...r }; }),
     mk({ name: 'makdive_set_paper_cleanup', title: 'Choose how marked papers are cleaned up', readOnly: false, input: cleanIn, meta: quiet, description: 'Decides how strongly photographed pages are cleaned in the MARKED copy: even lighting, clearer contrast, standard size. Use "strong" when the marked papers look dim, shadowed or soft (check with makdive_show_marked_paper first), "off" to keep the photo as taken. The stored original is never changed. The marked papers are redrawn afterwards (about a minute).' },
       async (a: z.infer<typeof cleanIn>, u) => { await d.setCleanup(u, a.examId, a.level); return { ok: true, level: a.level, note: 'Saved. The marked papers are being redrawn.' }; }),
   ];

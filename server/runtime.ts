@@ -97,6 +97,7 @@ export const platformDeps = {
   records, shares,
   confirm: async (u: string, examId: string, reg: string, question?: string) => { await examService.confirmResults(u, examId, { submission: reg, ...(question ? { question } : {}) }); return { confirmed: true }; },
   release: (u: string, examId: string, refs: string[] | 'all') => examService.release(u, examId, refs).then((r: any) => ({ released: r.released as string[], skipped: r.skipped as Array<{ candidateId: string; reason: string }> })),
+  setIdentity: (u: string, examId: string, ref: string, identity: string) => externalMarking.setIdentity(u, examId, ref, identity) as Promise<{ ok: boolean; was: string; now: string; name: string | null; note: string }>,
   setCleanup: async (u: string, examId: string, level: 'off' | 'standard' | 'strong') => { await examService.mutate(u, examId, (e) => { e.scanCleanup = level; }); await examService.requestExport(u, examId); },
 };
 export const workflowDeps = {

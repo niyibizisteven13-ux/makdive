@@ -129,6 +129,8 @@ export function currentSummaries(exam: ExamRecord): { summaries: CandidateSummar
   if (!scheme) return { summaries: [], scheme: null, failed: exam.submissions.filter((s) => s.state === 'failed') };
   const summaries = exam.submissions
     .filter((s) => exam.results[s.id])
-    .map((s) => summarizeCandidate(exam.results[s.id], s, schemeOf(exam, exam.results[s.id].schemeVersion) ?? scheme, exam.passPercent));
+    .map((s) => summarizeCandidate(exam.results[s.id], s, schemeOf(exam, exam.results[s.id].schemeVersion) ?? scheme, exam.passPercent))
+    // Class tables read like a register: by number (2 before 10), or alphabetically by name when there are no numbers.
+    .sort((a, b) => a.candidateId.localeCompare(b.candidateId, undefined, { numeric: true, sensitivity: 'base' }));
   return { summaries, scheme, failed: exam.submissions.filter((s) => s.state === 'failed' && !exam.results[s.id]) };
 }

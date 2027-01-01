@@ -52,7 +52,7 @@ test('the manual and every playbook only name tools that exist, and the connecto
   const missing = [...mentioned].filter((n) => !names.has(n)); assert.deepEqual(missing, [], `named but not offered: ${missing.join(', ')}`);
   assert.equal((await rpc('initialize', { protocolVersion: '2025-03-26' })).instructions, CONNECTOR_INSTRUCTIONS);
   const ps = (await rpc('prompts/list')).prompts.map((p: any) => p.name); for (const n of ['catch_up', 'check_and_fix', 'approve_release_share', 'class_report', 'wrap_up', 'fix_one_paper']) assert.ok(ps.includes(n), n);
-  assert.match(CONNECTOR_INSTRUCTIONS, /registration numbers only/i); assert.match(CONNECTOR_INSTRUCTIONS, /never names|never ask for or repeat a student's name/i); assert.match(CONNECTOR_INSTRUCTIONS, /confirm true/);
+  assert.match(CONNECTOR_INSTRUCTIONS, /registration numbers, not names/i); assert.match(CONNECTOR_INSTRUCTIONS, /IDENTIFYING PAPERS/); assert.match(CONNECTOR_INSTRUCTIONS, /pass null/); assert.match(CONNECTOR_INSTRUCTIONS, /makdive_set_student_identity/); assert.match(CONNECTOR_INSTRUCTIONS, /confirm true/);
   assert.ok(!/You never release marks/.test(CONNECTOR_INSTRUCTIONS), 'the manual matches what the tools now allow');
   const get = await handle({ jsonrpc: '2.0', id: 2, method: 'prompts/get', params: { name: 'wrap_up', arguments: { examId } } }, who) as any; assert.match(get.body.result.messages[0].content.text, new RegExp(examId));
 });

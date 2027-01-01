@@ -27,7 +27,7 @@ import { classStatistics, currentSummaries, effectiveMarks, openFlags, schemeOf,
 import { changedQuestions, extractScheme, questionKey, validateScheme, type MarkingScheme } from './scheme.js';
 import { DEFAULT_PREFERENCES, type ArtifactSet, type AuditEvent, type CandidateResult, type CandidateState, type ExamEvent, type ExamRecord, type LayoutOverride, type MarkingPreferences, type MarkingRun, type PenKind, type PenMark, type QuestionResult, type SchemeVersion, type Submission } from './types.js';
 import { buildWorkbook } from './workbook.js';
-import { identityFromPaper, isPlaceholderId } from './identity.js';
+import { identityFromPaper, isPlaceholderId, sameName } from './identity.js';
 
 /**
  * Examination marking service: exams, versioned marking schemes, candidate uploads, background marking
@@ -90,7 +90,8 @@ const CLASS_FILE_MIN_PAGES = Math.max(2, Number(process.env.CLASS_FILE_MIN_PAGES
 /** Released and unchanged since: any later change to marks or layout makes the PDF a draft again. */
 export const isReleased = (r: CandidateResult | undefined) => !!r?.released && r.released.resultUpdatedAt === r.updatedAt;
 /** Stamp of what a candidate PDF was drawn from (result version and release state). */
-const pdfStamp = (r: CandidateResult, corrections = true) => `${r.updatedAt}|${isReleased(r) ? 'released' : 'draft'}${corrections ? '' : '|no-corrections'}`;
+/** A marked paper is redrawn when marks, release, corrections or the student's identity (id) change. */
+const pdfStamp = (r: CandidateResult, corrections = true) => `${r.updatedAt}|${isReleased(r) ? 'released' : 'draft'}${corrections ? '' : '|no-corrections'}|${r.candidateId}`;
 const STOPPED = 'Stopped by teacher';
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const now = () => new Date().toISOString();
@@ -183,7 +184,7 @@ export function createExamService(deps: ExamDeps) {
   }
 
   const audit = (e: ExamRecord, ev: Omit<AuditEvent, 'revision' | 'at'>) => { e.audit.push({ ...ev, revision: e.resultRevision, at: now() }); if (e.audit.length > 5000) e.audit.splice(0, e.audit.length - 5000); };
-  const findSub = (e: ExamRecord, ref: string) => e.submissions.find((s) => s.id === ref) ?? e.submissions.find((s) => s.candidateId.toLowerCase() === ref.toLowerCase());
+  const findSub = (e: ExamRecord, ref: string) => e.submissions.find((s) => s.id === ref) ?? e.submissions.find((s) => s.candidateId.toLowerCase() === ref.toLowerCase()) ?? e.submissions.find((s) => sameName(s.candidateName, ref) && !!s.candidateName);
   const findQuestion = (scheme: MarkingScheme, ref: string) => scheme.questions.find((q) => q.id === ref) ?? scheme.questions.find((q) => questionKey(q.number) === questionKey(ref));
   const latestScheme = (e: ExamRecord) => e.schemes[e.schemes.length - 1] ?? null;
   const confirmedScheme = (e: ExamRecord) => [...e.schemes].reverse().find((s) => s.status === 'confirmed') ?? null;

@@ -61,3 +61,27 @@ export function identityFromPaper(result: Pick<DocumentResult, 'pages'>): PaperI
 export function isPlaceholderId(candidateId: string, identity: string): boolean {
   return identity === 'assigned' || (identity === 'filename' && /^(?:STUDENT|STD|S)\d{1,4}$/i.test(candidateId));
 }
+
+
+/**
+ * Turns "whatever identifies the student on the paper" into a stable id and, when there is one, a name:
+ *  - a registration, seat, candidate or index number ("REG 001", "2024/015", "Seat 14") becomes the id;
+ *  - a name written with no number ("Alice Uwase") becomes a readable id (ALICE-UWASE) and is kept as the name;
+ *  - a name and a number together keep the number as the id and the name as the name.
+ * Nothing is guessed: anything that cannot be read as either returns null.
+ */
+export interface ResolvedIdentity { candidateId: string; candidateName: string | null; kind: 'number' | 'name' }
+const slugName = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+export function resolveIdentity(raw: string | null | undefined): ResolvedIdentity | null {
+  const t = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120); if (!t) return null;
+  const words = t.match(/\p{L}{3,}/gu) ?? [];
+  if (/\d/.test(t) && words.length <= 1) { const id = cleanId(t); return id ? { candidateId: id, candidateName: null, kind: 'number' } : null; }
+  if (/\d/.test(t)) {
+    const parts = t.split(' '); const numTok = parts.find((p) => /\d/.test(p)); const id = numTok ? cleanId(numTok) : null; const name = cleanName(parts.filter((p) => p !== numTok).join(' '));
+    if (id) return { candidateId: id, candidateName: name, kind: 'number' };
+    return null;
+  }
+  const name = cleanName(t); const slug = name ? slugName(name) : ''; return name && slug.length >= 3 ? { candidateId: slug, candidateName: name, kind: 'name' } : null;
+}
+/** The same person, however the name is written (case, accents, word order). */
+export const sameName = (a?: string | null, b?: string | null) => { const n = (x?: string | null) => String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' '); return !!n(a) && n(a) === n(b); };

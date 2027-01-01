@@ -6,6 +6,7 @@ import { questionKey, type MarkingScheme } from './scheme.js';
 import { matchAnswers, type MatchResult } from './matching.js';
 import { finalizeQuestion, preferenceLines, schemeBlock, secondOpinionCandidates, SYSTEM, transcriptLine, withSecondOpinion, type ModelMark } from './marking.js';
 import type { AiQuestionMark, ExamRecord, QuestionResult } from './types.js';
+import { resolveIdentity, sameName } from './identity.js';
 
 /**
  * Marking by the lecturer's own Claude or ChatGPT (through the Makdive connector). Makdive keeps the records: the
@@ -53,7 +54,7 @@ export interface ExternalDeps {
   readScript?: (userId: string, examId: string, submissionId: string) => Promise<{ id: string } | null>;
   /** True when a stored file can be read back (used to prove a paper was really saved). */
   fileExists?: (userId: string, fileId: string) => Promise<boolean>;
-  addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string }>, mapping: Array<{ fileName: string; candidateId: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
+  addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string }>, mapping: Array<{ fileName: string; candidateId: string; candidateName?: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
 }
 
 export const EXTERNAL_ACTOR = 'external-ai';
@@ -178,9 +179,13 @@ export function createExternalMarking(deps: ExternalDeps) {
   /** Saves proposed marks for one script, checked by the same code that checks Makdive's own marker. Never confirms or releases. */
   async function proposeMarks(userId: string, examId: string, input: { registrationNumber: string; questions: ProposedQuestion[]; claimedTotal?: number; secondOpinion?: boolean; scannedInChat?: { nameOnPaper?: string; pages?: number } }) {
     let exam = await load(userId, examId); requireConsent(exam);
+    // The paper may be identified by a number or by a name as written on it. Either way it is matched to the same paper every time.
+    const idt = resolveIdentity(input.registrationNumber); if (!idt) fail('BAD_IDENTITY', 'Could not read who this paper belongs to. Use the registration, seat or candidate number, or the name as written on the paper.');
+    const known = exam.submissions.find((s) => s.candidateId.toLowerCase() === idt!.candidateId.toLowerCase()) ?? (idt!.candidateName ? exam.submissions.find((s) => sameName(s.candidateName, idt!.candidateName)) : undefined);
+    input = { ...input, registrationNumber: known?.candidateId ?? idt!.candidateId, ...(input.scannedInChat ? { scannedInChat: { ...input.scannedInChat, nameOnPaper: input.scannedInChat.nameOnPaper ?? idt!.candidateName ?? undefined } } : {}) };
     // A script photographed in the chat is not in the exam yet: record it, marks and notes only (no file is stored).
     if (input.scannedInChat && !exam.submissions.some((s) => s.candidateId.toLowerCase() === input.registrationNumber.toLowerCase())) {
-      const reg = input.registrationNumber.trim(); if (!REG_RE.test(reg)) fail('BAD_REGISTRATION_NUMBER', 'The registration number may only have letters, digits and . _ / - (at most 40).');
+      const reg = input.registrationNumber.trim(); if (!REG_RE.test(reg)) fail('BAD_REGISTRATION_NUMBER', 'The identity may only have letters, digits and . _ / - (at most 40).');
       const name = input.scannedInChat.nameOnPaper?.replace(/\s+/g, ' ').trim().slice(0, 80);
       await deps.store.update(examId, userId, (e) => { if (e.submissions.some((s) => s.candidateId.toLowerCase() === reg.toLowerCase())) return; e.submissions.push({ id: randomUUID(), candidateId: reg, ...(name ? { candidateName: name } : {}), identity: 'message', fileId: '', fileName: `${reg} (marked in chat)`, mime: 'application/x-marked-in-chat', sha256: `chat:${reg.toLowerCase()}`, pages: Math.max(0, Math.min(200, Math.floor(input.scannedInChat?.pages ?? 0))), uploadedAt: now(), state: 'completed', stateAt: now(), fromChat: true }); });
       exam = await load(userId, examId);
@@ -342,8 +347,9 @@ export function createExternalMarking(deps: ExternalDeps) {
   async function addScriptFile(userId: string, examId: string, input: { name: string; mime: string; data: Buffer; registrationNumber?: string }) {
     const e = await load(userId, examId); requireConsent(e);
     if (!deps.addScripts) return fail('UPLOAD_UNAVAILABLE', 'Adding scripts from the chat is not set up on this server.');
-    const reg = input.registrationNumber?.trim().toUpperCase().slice(0, 60);
-    const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], reg ? [{ fileName: input.name, candidateId: reg }] : []);
+    const idt = input.registrationNumber?.trim() ? resolveIdentity(input.registrationNumber) : null;
+    if (input.registrationNumber?.trim() && !idt) return { added: 0, problem: `Could not read "${input.registrationNumber.slice(0, 40)}" as a number or a name. Give the number or the name as written on the paper.` } as never;
+    const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], idt ? [{ fileName: input.name, candidateId: idt.candidateId, ...(idt.candidateName ? { candidateName: idt.candidateName } : {}) }] : []);
     const added = out.accepted.map((s) => ({ registrationNumber: s.candidateId, pages: s.pages, readFrom: s.identity }));
     // Mark where it came from, so Makdive's own marker does not mark it a second time behind the AI app's back.
     await deps.store.update(examId, userId, (x) => { for (const a of out.accepted) { const sub = x.submissions.find((y) => y.candidateId === a.candidateId); if (sub) sub.via = 'ai_app'; } });
@@ -367,6 +373,27 @@ export function createExternalMarking(deps: ExternalDeps) {
     const e = await load(userId, examId); const url = deps.uploadLink?.(userId, e.id);
     if (!url) return fail('UPLOAD_UNAVAILABLE', 'Upload links are not set up on this server.');
     return { url, expiresInMinutes: 120, scripts: e.submissions.length, tell: 'Give this link to the lecturer. They open it in a browser, drop the folder of scripts, and tell you when it is done. Name files by registration number, for example REG001.pdf.' };
+  }
+
+  /**
+   * Gives a paper its real identity afterwards (a number or a name as written). Used for papers first saved under a made-up label (C001) because
+   * nothing was readable. Refuses an identity another paper already has. The marked paper and the record follow the change.
+   */
+  async function setIdentity(userId: string, examId: string, ref: string, identity: string) {
+    const idt = resolveIdentity(identity); if (!idt) return fail('BAD_IDENTITY', 'Could not read that as a number or a name. Give the registration, seat or candidate number, or the name as written on the paper.');
+    const e = await load(userId, examId);
+    const sub = e.submissions.find((s) => s.candidateId.toLowerCase() === ref.trim().toLowerCase()) ?? e.submissions.find((s) => !!s.candidateName && sameName(s.candidateName, ref));
+    if (!sub) return fail('UNKNOWN_SCRIPT', `No paper labelled "${ref.slice(0, 40)}" in this examination.`);
+    const clash = e.submissions.find((s) => s.id !== sub.id && s.candidateId.toLowerCase() === idt.candidateId.toLowerCase());
+    if (clash) return fail('DUPLICATE_IDENTITY', `Another paper already has the identity ${idt.candidateId}. Check which paper is which.`);
+    const before = sub.candidateId;
+    await deps.store.update(examId, userId, (x) => {
+      const s = x.submissions.find((y) => y.id === sub.id)!; s.candidateId = idt.candidateId; if (idt.candidateName) s.candidateName = idt.candidateName; s.identity = 'manifest';
+      if (x.results[s.id]) x.results[s.id].candidateId = idt.candidateId;
+      x.audit.push({ revision: x.resultRevision, at: (deps.now ?? (() => new Date().toISOString()))(), actor: userId, type: 'submission_added', submissionId: s.id, candidateId: idt.candidateId, before: { candidateId: before }, after: { candidateId: idt.candidateId, identity: 'lecturer' } });
+    });
+    if (e.results[sub.id]) await deps.requestExport?.(userId, examId).catch(() => undefined);
+    return { ok: true, was: before, now: idt.candidateId, name: idt.candidateName, note: e.results[sub.id] ? 'The marked paper and the record are being updated (about a minute).' : 'Saved.' };
   }
 
   /** One page of one script as an image, for AI apps that read handwriting themselves. Registration number only. */
@@ -428,6 +455,6 @@ export function createExternalMarking(deps: ExternalDeps) {
   }
   async function archived(userId: string) { return deps.listArchived ? { archived: await deps.listArchived(userId) } : { archived: [] }; }
 
-  return { processingStatus, resumeAll, archive, restore, archived, setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, createExam, draftScheme, confirmDraftScheme, scriptPage, finishMarking, markingNotes };
+  return { setIdentity, processingStatus, resumeAll, archive, restore, archived, setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, createExam, draftScheme, confirmDraftScheme, scriptPage, finishMarking, markingNotes };
 }
 export type ExternalMarking = ReturnType<typeof createExternalMarking>;
