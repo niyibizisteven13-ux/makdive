@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import AppShell from '../components/AppShell';
 import type { User } from '../auth/authService';
 import { authFetch } from '../utils/authFetch';
+import MergeSheet from '../components/MergeSheet';
 
 /**
  * Processing: the real state of a large examination, page by page. Every number comes from the page ledger and the scripts, never from a timer
@@ -52,6 +53,7 @@ function Ring({ pct, working }: { pct: number; working: boolean }) {
 
 export default function ProcessingPage({ user }: { user?: User | null }) {
   const examId = window.location.pathname.match(/^\/exams\/([^/]+)\/processing\/?$/)?.[1] ?? '';
+  const [sel, setSel] = useState<string[]>([]); const [merging, setMerging] = useState(false); const [merges, setMerges] = useState<Array<{ mergeId: string; primary: string; scripts: Array<{ candidateId: string; pages: number }>; pages: number; undone: boolean; canUndo: boolean; at: string }>>([]);
   const [d, setD] = useState<Data | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [note, setNote] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const load = useCallback(async () => {
@@ -63,6 +65,9 @@ export default function ProcessingPage({ user }: { user?: User | null }) {
     const tick = async () => { const j = await load(); if (!live) return; const busyNow = !!j && (j.run?.active || j.ledgerPending > 0 || j.counts.scriptsWorking > 0); timer.current = setTimeout(tick, busyNow ? 3000 : 20000); };
     void tick(); return () => { live = false; clearTimeout(timer.current); };
   }, [load]);
+  const loadMerges = useCallback(() => { authFetch(`/api/exams/${encodeURIComponent(examId)}/merges`).then(async (r) => { if (r.ok) setMerges(((await r.json()) as { merges: typeof merges }).merges); }).catch(() => undefined); }, [examId]);
+  useEffect(() => { loadMerges(); }, [loadMerges]);
+  const undoMerge = async (mergeId: string) => { setBusy(true); setNote(''); try { const r = await authFetch(`/api/exams/${encodeURIComponent(examId)}/merge/${encodeURIComponent(mergeId)}/undo`, { method: 'POST' }); const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error || 'Could not undo.'); setNote('Merge undone. The separate scripts are back.'); setSel([]); await load(); loadMerges(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } };
   const resume = async () => { setBusy(true); setNote(''); try { const r = await authFetch(`/api/exams/${encodeURIComponent(examId)}/resume`, { method: 'POST' }); const j = await r.json().catch(() => ({})) as { error?: string; resumed?: number }; if (!r.ok) throw new Error(j.error || 'It could not be resumed.'); setNote(`Resumed ${j.resumed} script${j.resumed === 1 ? '' : 's'}. Pages already read are not read again.`); await load(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } };
 
   const c = d?.counts; const pct = c && c.pages ? Math.min(100, Math.round((c.pagesRead / c.pages) * 100)) : 0;
@@ -120,17 +125,26 @@ export default function ProcessingPage({ user }: { user?: User | null }) {
             </section>
           )}
 
-          <section className="dz-card pr-sec" aria-labelledby="pr-all"><h2 id="pr-all">All scripts</h2>
+          <section className="dz-card pr-sec" aria-labelledby="pr-all"><div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}><h2 id="pr-all" style={{ margin: 0 }}>All scripts</h2><span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>{sel.length > 0 && <span style={{ color: 'var(--mute)', fontSize: 13 }}>{sel.length} selected</span>}<button className="dz-btn" disabled={sel.length < 2} title={sel.length < 2 ? 'Tick two or more scripts of the same student' : undefined} onClick={() => setMerging(true)}>Merge Scripts</button></span></div>
             {c.students === 0 ? <div className="dz-empty" style={{ padding: '14px 0' }}>No scripts yet.</div> : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="pr-tbl"><thead><tr><th>Student</th><th>Pages</th><th>Progress</th><th>Status</th><th className="num">Marks</th></tr></thead>
+                <table className="pr-tbl"><thead><tr><th style={{ width: 34 }} aria-label="Select" /><th>Student</th><th>Pages</th><th>Progress</th><th>Status</th><th className="num">Marks</th></tr></thead>
                   <tbody>{d.scripts.map((s) => { const ch = statusChip(s); return (
-                    <tr key={s.submissionId}><td><b>{s.candidateId}</b></td><td>{s.readPages}/{s.pages}</td><td><div className="pr-bar" aria-hidden="true"><i style={{ width: `${s.pages ? Math.round((s.readPages / s.pages) * 100) : 0}%` }} /></div></td>
+                    <tr key={s.submissionId}><td><input type="checkbox" aria-label={`Select ${s.candidateId}`} checked={sel.includes(s.submissionId)} onChange={(e) => setSel((x) => (e.target.checked ? [...x, s.submissionId] : x.filter((i) => i !== s.submissionId)))} /></td><td><b>{s.candidateId}</b>{s.candidateName ? <span style={{ color: 'var(--mute)', fontSize: 12 }}> · {s.candidateName}</span> : null}</td><td>{s.readPages}/{s.pages}</td><td><div className="pr-bar" aria-hidden="true"><i style={{ width: `${s.pages ? Math.round((s.readPages / s.pages) * 100) : 0}%` }} /></div></td>
                       <td><span className={`pr-chip ${ch.c}`}>{ch.t}</span>{s.phase === 'failed' && <div className="pr-err">{s.error}</div>}</td><td className="num">{s.total === null ? '–' : `${s.total}/${s.maxTotal}`}</td></tr>); })}</tbody></table>
               </div>)}
           </section>
+          {merges.length > 0 && (
+            <section className="dz-card pr-sec" aria-labelledby="pr-merges"><h2 id="pr-merges">Merges</h2>
+              {merges.slice().reverse().map((m) => (
+                <div key={m.mergeId} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 0', borderTop: '1px solid var(--line)', flexWrap: 'wrap' }}>
+                  <span style={{ flex: 1, minWidth: 200 }}><b>{m.primary}</b><br /><span style={{ color: 'var(--mute)', fontSize: 13 }}>{m.scripts.map((s) => `${s.candidateId} (${s.pages})`).join(' + ')} → {m.pages} pages · {new Date(m.at).toLocaleString()}{m.undone ? ' · undone' : ''}</span></span>
+                  {m.canUndo && <button className="dz-btn ghost" disabled={busy} onClick={() => void undoMerge(m.mergeId)}>Undo</button>}
+                </div>))}
+            </section>)}
         </>
       )}
+      {merging && d && <MergeSheet examId={examId} scripts={sel} onClose={() => { setMerging(false); }} onDone={() => { setSel([]); void load(); loadMerges(); }} />}
     </AppShell>
   );
 }

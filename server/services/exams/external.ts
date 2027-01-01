@@ -39,6 +39,10 @@ export interface ExternalDeps {
   /** The signed-in lecturer's review page for one exam. */
   reviewUrl?: (examId: string) => string;
   /** Adds script files to an exam (the exam service's own intake: names, registration numbers, pages). */
+  /** Merges scripts into one student's script (the exam service's own merge). */
+  mergeScripts?: (userId: string, examId: string, input: { primary: string; scripts: string[]; identity?: string; acknowledgeDifferentStudents?: boolean }) => Promise<{ mergeId: string; candidateId: string; pages: number; merged: number; excluded: number }>;
+  undoMerge?: (userId: string, examId: string, mergeId: string) => Promise<{ mergeId: string; restored: Array<{ candidateId: string; pages: number }> }>;
+  previewMerge?: (userId: string, examId: string, refs: string[]) => Promise<{ scripts: Array<{ candidateId: string; pages: number; placeholder: boolean }>; order: Array<{ submissionId: string; page: number }>; orderedBy: string; duplicates: unknown[]; blockers: string[]; warnings: string[]; suggestedPrimary: string }>;
   /** Creates an examination (the exam service's own creation). */
   createExam?: (userId: string, input: { title: string; course?: string; passPercent?: number; idLabel?: string }) => Promise<{ id: string; title: string; passPercent: number }>;
   /** Saves a marking scheme as a draft (never confirmed): the lecturer confirms it in Makdive. */
@@ -349,6 +353,24 @@ export function createExternalMarking(deps: ExternalDeps) {
     if (!deps.addScripts) return fail('UPLOAD_UNAVAILABLE', 'Adding scripts from the chat is not set up on this server.');
     const idt = input.registrationNumber?.trim() ? resolveIdentity(input.registrationNumber) : null;
     if (input.registrationNumber?.trim() && !idt) return { added: 0, problem: `Could not read "${input.registrationNumber.slice(0, 40)}" as a number or a name. Give the number or the name as written on the paper.` } as never;
+    // Another page of a student who already has a script here: the same identity means the same student. It is added to that script (pages after the
+    // existing ones), never refused and never left as a second record. Only an untouched, unreleased script is extended.
+    if (idt && deps.mergeScripts) {
+      const cur = await load(userId, examId); const same = cur.submissions.find((s) => s.candidateId.toLowerCase() === idt.candidateId.toLowerCase());
+      if (same && !same.fromChat) {
+        const tmp = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], []);
+        const piece = tmp.accepted[0]; if (!piece) return { added: 0, problem: (tmp.rejected?.[0] as { reason?: string } | undefined)?.reason ?? 'The page could not be saved.' } as never;
+        await deps.store.update(examId, userId, (x) => { const sub = x.submissions.find((y) => y.candidateId === piece.candidateId); if (sub) sub.via = 'ai_app'; });
+        const after = await load(userId, examId); const pieceSub = after.submissions.find((s) => s.candidateId === piece.candidateId)!;
+        try {
+          const m = await deps.mergeScripts(userId, examId, { primary: same.id, scripts: [same.id, pieceSub.id] });
+          return { added: 1, scripts: [{ registrationNumber: m.candidateId, pages: m.pages, readFrom: 'added to the existing script' }], mergedInto: m.candidateId, note: `Added as page(s) ${same.pages + 1}-${m.pages} of ${m.candidateId}'s script (one script, ${m.pages} pages). The script is read again as a whole.` } as never;
+        } catch (e) {
+          await deps.store.update(examId, userId, (x) => { x.submissions = x.submissions.filter((y) => y.id !== pieceSub.id); }).catch(() => undefined);
+          return { added: 0, problem: `${idt.candidateId} already has a script and these pages could not be added to it: ${(e as Error).message}` } as never;
+        }
+      }
+    }
     const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], idt ? [{ fileName: input.name, candidateId: idt.candidateId, ...(idt.candidateName ? { candidateName: idt.candidateName } : {}) }] : []);
     const added = out.accepted.map((s) => ({ registrationNumber: s.candidateId, pages: s.pages, readFrom: s.identity }));
     // Mark where it came from, so Makdive's own marker does not mark it a second time behind the AI app's back.

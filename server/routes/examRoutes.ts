@@ -413,6 +413,20 @@ examsRouter.get('/:examId/review/:submissionId', async (req, res) => {
   } catch (err) { fail(req, res, err); }
 });
 
+/** Merging scripts into one student's script: preview, merge, undo, history. Owner only; the exam service checks everything again. */
+const pageRef = z.object({ submissionId: z.string().min(1).max(80), page: z.number().int().min(1).max(5000) });
+examsRouter.post('/:examId/merge/preview', async (req, res) => {
+  try { const b = z.object({ scripts: z.array(z.string().min(1).max(80)).min(2).max(60) }).strict().parse(req.body ?? {}); res.set('Cache-Control', 'private, no-store').json(await examService.previewMerge(userIdOf(req), req.params.examId, b.scripts)); } catch (err) { fail(req, res, err); }
+});
+examsRouter.post('/:examId/merge', async (req, res) => {
+  try {
+    const b = z.object({ primary: z.string().min(1).max(80), scripts: z.array(z.string().min(1).max(80)).min(2).max(60), order: z.array(pageRef).max(5000).optional(), exclude: z.array(pageRef.extend({ reason: z.string().max(120).optional() })).max(5000).optional(), identity: z.string().max(120).optional(), acknowledgeDifferentStudents: z.boolean().optional() }).strict().parse(req.body ?? {});
+    res.status(201).json(await examService.mergeScripts(userIdOf(req), req.params.examId, b));
+  } catch (err) { fail(req, res, err); }
+});
+examsRouter.post('/:examId/merge/:mergeId/undo', async (req, res) => { try { res.json(await examService.undoMerge(userIdOf(req), req.params.examId, req.params.mergeId)); } catch (err) { fail(req, res, err); } });
+examsRouter.get('/:examId/merges', async (req, res) => { try { res.set('Cache-Control', 'private, no-store').json({ merges: await examService.listMerges(userIdOf(req), req.params.examId) }); } catch (err) { fail(req, res, err); } });
+
 /** The candidate's page as displayed, for the review screen (owner only, never cached by shared caches). */
 examsRouter.get('/:examId/submissions/:submissionId/pages/:page', async (req, res) => {
   try {

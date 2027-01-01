@@ -97,6 +97,9 @@ export const platformDeps = {
   records, shares,
   confirm: async (u: string, examId: string, reg: string, question?: string) => { await examService.confirmResults(u, examId, { submission: reg, ...(question ? { question } : {}) }); return { confirmed: true }; },
   release: (u: string, examId: string, refs: string[] | 'all') => examService.release(u, examId, refs).then((r: any) => ({ released: r.released as string[], skipped: r.skipped as Array<{ candidateId: string; reason: string }> })),
+  preview: (u: string, examId: string, scripts: string[]) => examService.previewMerge(u, examId, scripts) as never,
+  merge: (u: string, examId: string, i: { scripts: string[]; primary?: string; identity?: string }) => examService.mergeScripts(u, examId, { primary: i.primary ?? i.scripts[0], scripts: i.scripts, identity: i.identity }) as never,
+  undoMerge: (u: string, examId: string, mergeId: string) => examService.undoMerge(u, examId, mergeId),
   setIdentity: (u: string, examId: string, ref: string, identity: string) => externalMarking.setIdentity(u, examId, ref, identity) as Promise<{ ok: boolean; was: string; now: string; name: string | null; note: string }>,
   setCleanup: async (u: string, examId: string, level: 'off' | 'standard' | 'strong') => { await examService.mutate(u, examId, (e) => { e.scanCleanup = level; }); await examService.requestExport(u, examId); },
 };
@@ -117,6 +120,7 @@ export const externalMarking = createExternalMarking({
   pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),
   requestExport: async (u, e) => { const r = await examService.requestExport(u, e); return { fresh: r.fresh }; },
   createExam: async (u, input) => { const e = await examService.createExam(u, input); return { id: e.id, title: e.title, passPercent: e.passPercent }; },
+  mergeScripts: (u, e, i) => examService.mergeScripts(u, e, i), undoMerge: (u, e, m) => examService.undoMerge(u, e, m), previewMerge: (u, e, r) => examService.previewMerge(u, e, r) as never,
   processing: (u, e) => examService.processing(u, e), resumeProcessing: (u, e) => examService.resumeProcessing(u, e),
   archiveExam: (u, e) => examService.archiveExam(u, e), restoreExam: (u, e) => examService.restoreExam(u, e), listArchived: (u) => examService.listArchived(u),
   setScheme: async (u, e, scheme) => { const v = await examService.setSchemeJson(u, e, scheme, { confirm: false }); return { version: v.version, status: v.status, errors: v.errors, warnings: v.warnings }; },

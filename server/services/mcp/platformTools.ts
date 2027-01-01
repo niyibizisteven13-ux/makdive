@@ -15,6 +15,9 @@ export interface PlatformDeps {
   records: Records; shares: Shares;
   confirm: (userId: string, examId: string, reg: string, question?: string) => Promise<{ confirmed: boolean }>;
   release: (userId: string, examId: string, refs: string[] | 'all') => Promise<{ released: string[]; skipped: Array<{ candidateId: string; reason: string }> }>;
+  preview: (userId: string, examId: string, scripts: string[]) => Promise<{ scripts: Array<{ candidateId: string; pages: number; placeholder: boolean; marked: boolean }>; orderedBy: string; duplicates: unknown[]; blockers: string[]; warnings: string[]; suggestedPrimary: string; order: Array<{ submissionId: string; page: number }> }>;
+  merge: (userId: string, examId: string, input: { scripts: string[]; primary?: string; identity?: string }) => Promise<{ mergeId: string; candidateId: string; pages: number; merged: number; excluded: number; note: string }>;
+  undoMerge: (userId: string, examId: string, mergeId: string) => Promise<{ mergeId: string; restored: Array<{ candidateId: string; pages: number }> }>;
   setIdentity: (userId: string, examId: string, ref: string, identity: string) => Promise<{ ok: boolean; was: string; now: string; name: string | null; note: string }>;
   setCleanup: (userId: string, examId: string, level: 'off' | 'standard' | 'strong') => Promise<void>;
 }
@@ -30,6 +33,8 @@ const shareIn = z.object({ examId, registrationNumbers: z.array(reg).max(2000).o
 const revokeIn = z.object({ shareId: z.string().min(1).max(100) });
 const listShareIn = z.object({ examId: examId.optional() });
 const identityIn = z.object({ examId, paper: z.string().min(1).max(120).describe('The paper\u2019s current label, for example C003, or the name it was saved under'), identity: z.string().min(1).max(120).describe('The real identity: registration, seat or candidate number, or the name as written on the paper') });
+const mergeIn = z.object({ examId, scripts: z.array(z.string().min(1).max(120)).min(2).max(60).describe('The labels or identities of the scripts that are ONE student\u2019s pages (for example ["2215061920","C002","C003"]), listed in the order the pages belong'), primary: z.string().max(120).optional().describe('Which one is the student\u2019s real record (the one with the real number). Default: the one that has a real identity.'), identity: z.string().max(120).optional().describe('Correct registration number or name for the merged script, only if the lecturer gave one'), previewOnly: z.boolean().optional().describe('true to only check what would happen') });
+const undoIn = z.object({ examId, mergeId: z.string().min(1).max(80) });
 const cleanIn = z.object({ examId, level: z.enum(['off', 'standard', 'strong']).describe('off: the photo as taken; standard: even light, clearer contrast, standard size; strong: for dim, faint or very low-resolution photos') });
 
 export function platformTools(d: PlatformDeps): McpTool[] {
@@ -48,6 +53,18 @@ export function platformTools(d: PlatformDeps): McpTool[] {
       async (a: z.infer<typeof revokeIn>, u) => { await d.shares.revoke(u, a.shareId); return { ok: true }; }),
     mk({ name: 'makdive_set_student_identity', title: 'Give a paper its identity', readOnly: false, input: identityIn, meta: quiet, description: 'Sets or corrects who a paper belongs to: used for papers first saved under a made-up label (C001, C002 in the order received) because no number or name could be read, or when the lecturer tells you who a paper is. Refuses an identity another paper already has. The marked paper and the student\u2019s record are updated.' },
       async (a: z.infer<typeof identityIn>, u) => { const r = await d.setIdentity(u, a.examId, a.paper, a.identity); return { ...r }; }),
+    mk({ name: 'makdive_merge_scripts', title: 'Merge pages into one student\u2019s script', readOnly: false, input: mergeIn, meta: quiet, description: 'USE THIS AT ONCE, WITHOUT ASKING, when the pages of ONE student were saved as separate records (for example a numbered record plus C002 and C003 that are its pages 2 and 3). It builds one script in the order you list them, keeps every original file untouched, leaves out a page scanned twice, and can be undone. Different real students are never merged by this tool unless the lecturer said so. It is refused for released results. Afterwards the merged script must be read and marked again as ONE script: call makdive_next_scripts for it, mark questions across all pages, then makdive_submit_marks. Do it all in one go.' },
+      async (a: z.infer<typeof mergeIn>, u) => {
+        const p = await d.preview(u, a.examId, a.scripts);
+        if (a.previewOnly || p.blockers.length) return { ok: !p.blockers.length, merged: false, blockers: p.blockers, warnings: p.warnings, scripts: p.scripts.map((s) => ({ label: s.candidateId, pages: s.pages, madeUpLabel: s.placeholder, hasMarks: s.marked })), pageOrder: p.orderedBy, duplicatePages: p.duplicates.length };
+        const primary = a.primary ?? p.scripts.find((s) => s.candidateId.toLowerCase() === (a.scripts.find((x) => !/^C\d{3}$/i.test(x)) ?? '').toLowerCase())?.candidateId ?? a.scripts[0];
+        let r: Awaited<ReturnType<typeof d.merge>>;
+        try { r = await d.merge(u, a.examId, { scripts: a.scripts, primary, identity: a.identity }); }
+        catch (e) { const st = (e as { status?: number }).status; if (typeof st === 'number' && st < 500) return { ok: false, merged: false, error: (e as Error).message, note: 'Nothing was changed. If the lecturer confirms these really are the same student, ask them to do the merge in Makdive (Exams, Merge Scripts).' }; throw e; }
+        return { ok: true, merged: true, registrationNumber: r.candidateId, pages: r.pages, scriptsMerged: r.merged, pagesLeftOut: r.excluded, mergeId: r.mergeId, warnings: p.warnings, next: `One script now. Read and mark ${r.candidateId} as a whole: makdive_next_scripts with registrationNumbers ["${r.candidateId}"], then makdive_submit_marks.`, undo: 'The lecturer can undo this with makdive_undo_merge.' };
+      }),
+    mk({ name: 'makdive_undo_merge', title: 'Undo a merge', readOnly: false, input: undoIn, meta: quiet, description: 'Undoes a merge and restores the separate scripts and their marks. Use only if the lecturer says the merge was wrong. Not possible after results are released.' },
+      async (a: z.infer<typeof undoIn>, u) => { try { return { ok: true, ...(await d.undoMerge(u, a.examId, a.mergeId)) }; } catch (e) { const st = (e as { status?: number }).status; if (typeof st === 'number' && st < 500) return { ok: false, error: (e as Error).message }; throw e; } }),
     mk({ name: 'makdive_set_paper_cleanup', title: 'Choose how marked papers are cleaned up', readOnly: false, input: cleanIn, meta: quiet, description: 'Decides how strongly photographed pages are cleaned in the MARKED copy: even lighting, clearer contrast, standard size. Use "strong" when the marked papers look dim, shadowed or soft (check with makdive_show_marked_paper first), "off" to keep the photo as taken. The stored original is never changed. The marked papers are redrawn afterwards (about a minute).' },
       async (a: z.infer<typeof cleanIn>, u) => { await d.setCleanup(u, a.examId, a.level); return { ok: true, level: a.level, note: 'Saved. The marked papers are being redrawn.' }; }),
   ];

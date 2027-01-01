@@ -36,6 +36,32 @@ export interface SchemeVersion {
   changedQuestionIds?: string[];
 }
 
+/** One original file that went into a merged script. The file itself stays in storage unchanged. */
+export interface SubmissionSource {
+  submissionId: string; candidateId: string; candidateName?: string; fileId: string; originalFileId?: string; fileName: string; mime: string; sha256: string; pages: number; uploadedAt: string;
+  /** Which pages of the merged script came from this file (1-based, in the merged script). */
+  mergedPages: number[];
+}
+
+/**
+ * A merge of several scripts into one student's script. Everything needed to undo it is kept here: the scripts as they were, their marks and their
+ * page ledger. Nothing is deleted by a merge.
+ */
+export interface MergeRecord {
+  id: string; at: string; by: string; primaryId: string; mergedFileId: string;
+  /** Final page order: where each page of the merged script came from. */
+  order: Array<{ submissionId: string; page: number }>;
+  /** Pages left out of the merged script (for example a page scanned twice). They stay in the original files. */
+  excluded: Array<{ submissionId: string; page: number; reason: string }>;
+  /** The primary script before the merge, and the scripts merged into it. */
+  before: Submission; removed: Submission[];
+  /** Marks and page ledger of all of them before the merge. */
+  results: Record<string, CandidateResult>; ledger: PageEntry[];
+  undoneAt?: string; undoneBy?: string;
+  /** The merged script's own marks at the time it was undone, so nothing marked is lost. */
+  discardedResult?: CandidateResult;
+}
+
 export interface Submission {
   id: string;
   candidateId: string;
@@ -69,6 +95,10 @@ export interface Submission {
   boundary?: ScriptBoundary;
   /** True once every page of this script has a fingerprint in the page ledger. */
   ledgered?: boolean;
+  /** The original files this script was merged from, exactly as received (kept untouched). Present only on a merged script. */
+  sources?: SubmissionSource[];
+  /** The merge that made this script (see ExamRecord.merges). */
+  mergeId?: string;
 }
 
 /** How a script's first page was decided. 'ai' means Makdive looked at the page images and chose, so the lecturer is asked to check. */
@@ -202,7 +232,7 @@ export interface AuditEvent {
   revision: number;
   at: string;
   actor: string;
-  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore';
+  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore' | 'merge' | 'unmerge';
   submissionId?: string;
   candidateId?: string;
   questionId?: string;
@@ -285,6 +315,8 @@ export interface ExamRecord extends OwnedRecord {
   idLabel?: string;
   /** The page ledger: every page of every script. Built after upload, filled in as pages are read. */
   pages?: PageEntry[];
+  /** Merges of scripts into one student's script, newest last. An undone merge stays listed. */
+  merges?: MergeRecord[];
   /** Set when the lecturer archived this examination: hidden from the active lists, read-only, kept for years. */
   archivedAt?: string;
   /** How strongly photographed pages are cleaned up in the marked copy. The lecturer (or the AI chat, for the lecturer) chooses; the original is never changed. Default 'standard'. */

@@ -135,6 +135,8 @@ export function createRecords(deps: RecordsDeps) {
         }
         // The AI-marked paper: its own file beside the original, drawn from the stored scan. It is replaced only by a newer marked copy.
         const markedId = set?.candidatePdfs[sub.id]; const markedStamp = set?.candidatePdfStamps[sub.id];
+        // The marks were taken off this script (for example it was merged with other pages and is waiting to be marked again): its old marked copy no longer describes it.
+        if (!res && files.markedId) { await dropFile(userId, files.markedId); delete files.markedId; delete files.markedStamp; }
         if (markedId && markedStamp && files.markedStamp !== markedStamp) {
           try {
             const f = await deps.readExamFile(userId, markedId);
@@ -167,8 +169,10 @@ export function createRecords(deps: RecordsDeps) {
       }
       // A paper that was given a new identity (for example "C001" became a name, or a number was added) must not stay under its old id.
       const current = new Map(exam.submissions.map((s) => [s.id, normalizeReg(s.candidateId)]));
+      // Scripts merged into another script keep no record of their own: their pages live in the merged script's record (and the originals in the merge record).
+      const mergedAway = new Set((exam.merges ?? []).filter((m) => !m.undoneAt).flatMap((m) => m.removed.map((s) => s.id)));
       for (const r of await deps.store.list(userId, 5000)) {
-        const stale = r.entries.filter((e) => e.examId === exam.id && current.has(e.submissionId) && current.get(e.submissionId) !== normalizeReg(r.registrationNumber));
+        const stale = r.entries.filter((e) => e.examId === exam.id && (mergedAway.has(e.submissionId) || (current.has(e.submissionId) && current.get(e.submissionId) !== normalizeReg(r.registrationNumber))));
         if (!stale.length) continue;
         for (const e of stale) await removeEntryFiles(userId, e);
         const keep = r.entries.filter((e) => !stale.includes(e));

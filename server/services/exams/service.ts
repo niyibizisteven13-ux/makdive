@@ -25,9 +25,10 @@ import { analyzeScript, fingerprintFile, pageFacts, BLANK_INK, type ScriptCheck 
 import { buildReportData, renderExamReport, validateExamReport } from './report.js';
 import { classStatistics, currentSummaries, effectiveMarks, openFlags, schemeOf, summarizeCandidate, type CandidateSummary } from './results.js';
 import { changedQuestions, extractScheme, questionKey, validateScheme, type MarkingScheme } from './scheme.js';
-import { DEFAULT_PREFERENCES, type ArtifactSet, type AuditEvent, type CandidateResult, type CandidateState, type ExamEvent, type ExamRecord, type LayoutOverride, type MarkingPreferences, type MarkingRun, type PenKind, type PenMark, type QuestionResult, type SchemeVersion, type Submission } from './types.js';
+import { DEFAULT_PREFERENCES, type ArtifactSet, type AuditEvent, type CandidateResult, type CandidateState, type ExamEvent, type ExamRecord, type LayoutOverride, type MarkingPreferences, type MarkingRun, type MergeRecord, type PenKind, type PenMark, type QuestionResult, type SchemeVersion, type Submission } from './types.js';
 import { buildWorkbook } from './workbook.js';
-import { identityFromPaper, isPlaceholderId, sameName } from './identity.js';
+import { identityFromPaper, isPlaceholderId, sameName, resolveIdentity } from './identity.js';
+import { buildMergedPdf, planMerge, type PageRef } from './merge.js';
 
 /**
  * Examination marking service: exams, versioned marking schemes, candidate uploads, background marking
@@ -1323,6 +1324,118 @@ export function createExamService(deps: ExamDeps) {
    * Puts an examination in the archive: the students' records (original papers, marked copies, marks) are saved first into their long-term
    * storage, then the exam is hidden from the active lists, made read-only and kept for years instead of thirty days. Restoring undoes it.
    */
+  // ── Merging scripts into one student's script ──────────────────────────────────────────────────────────────────────────────────
+  const FINISHED_RUN = ['completed', 'completed_with_warnings', 'failed', 'cancelled'];
+  const isPlaceholderSub = (s: Submission) => isPlaceholderId(s.candidateId, s.identity);
+  const refIds = (exam: ExamRecord, refs: string[]) => refs.map((r) => findSub(exam, r)?.id ?? `?${r}`);
+  const mergeBlockers = (exam: ExamRecord, ids: string[]) => {
+    const out: string[] = [];
+    if (exam.archivedAt) out.push('This examination is archived and read-only. Restore it from the Archive first.');
+    for (const r of exam.runs.filter((x) => !FINISHED_RUN.includes(x.state))) if (ids.some((id) => r.submissionIds.includes(id))) { out.push('A marking run that includes these scripts is still going. Wait for it to finish, or stop it.'); break; }
+    return out;
+  };
+
+  /** What a merge would do, without doing it: the scripts, their pages, the suggested order, duplicate pages, and anything that stops it. */
+  async function previewMerge(userId: string, examId: string, refs: string[]) {
+    const exam = await load(userId, examId); const ids = refIds(exam, refs); const known = ids.filter((i) => !i.startsWith('?'));
+    const plan = planMerge(exam, known.length === ids.length ? ids : known, isReleased, isPlaceholderSub);
+    if (known.length !== ids.length) plan.blockers.unshift(`Not found: ${ids.filter((i) => i.startsWith('?')).map((i) => i.slice(1)).join(', ')}.`);
+    plan.blockers.push(...mergeBlockers(exam, known));
+    return plan;
+  }
+
+  async function mergeScripts(userId: string, examId: string, input: { primary: string; scripts: string[]; order?: PageRef[]; exclude?: Array<PageRef & { reason?: string }>; identity?: string; acknowledgeDifferentStudents?: boolean }) {
+    const exam = await load(userId, examId); assertActive(exam);
+    const primaryId = findSub(exam, input.primary)?.id; const ids = refIds(exam, input.scripts);
+    if (ids.some((i) => i.startsWith('?'))) throw new ExamInputError('UNKNOWN_CANDIDATE', 'One of the selected scripts was not found.', 404);
+    if (!primaryId || !ids.includes(primaryId)) throw new ExamInputError('BAD_PRIMARY', 'The primary script must be one of the selected scripts.');
+    const plan = planMerge(exam, ids, isReleased, isPlaceholderSub); const blockers = [...plan.blockers, ...mergeBlockers(exam, ids)];
+    if (blockers.length) throw new ExamInputError('MERGE_BLOCKED', blockers.join(' '), 409, blockers);
+    const subs = ids.map((id) => exam.submissions.find((s) => s.id === id)!);
+    // Every page of every selected script is either in the final order or explicitly left out (with a reason). None can vanish unnoticed.
+    const all = plan.order; const key = (r: PageRef) => `${r.submissionId}:${r.page}`;
+    const excluded = input.order ? (input.exclude ?? []) : plan.duplicates.map((d) => ({ ...d.duplicate, reason: 'the same sheet scanned twice' }));
+    const order = input.order ?? plan.order.filter((r) => !excluded.some((x) => key(x) === key(r)));
+    const want = new Set(all.map(key)); const got = [...order, ...excluded].map(key);
+    if (new Set(got).size !== got.length) throw new ExamInputError('BAD_PAGE_ORDER', 'A page appears twice in the final order.');
+    if (got.length !== want.size || got.some((k) => !want.has(k))) throw new ExamInputError('BAD_PAGE_ORDER', 'Every page of the selected scripts must be in the final order or left out on purpose. Some pages are missing or do not exist.');
+    if (!order.length) throw new ExamInputError('BAD_PAGE_ORDER', 'The merged script would have no pages.');
+    // Different students are never merged by accident.
+    const real = new Set(subs.filter((s) => !isPlaceholderSub(s)).map((s) => s.candidateId.toLowerCase()));
+    if (real.size > 1 && !input.acknowledgeDifferentStudents) throw new ExamInputError('DIFFERENT_STUDENTS', `These scripts carry different student identities (${[...real].join(', ')}). Confirm that they are the same student to merge them.`, 409);
+    // The identity of the merged script: corrected by the lecturer, otherwise the primary's; a name found on another piece fills a missing name.
+    const primary = subs.find((s) => s.id === primaryId)!; const idt = input.identity?.trim() ? resolveIdentity(input.identity) : null;
+    if (input.identity?.trim() && !idt) throw new ExamInputError('BAD_IDENTITY', 'Could not read that as a registration number or a name.');
+    const finalId = idt?.candidateId ?? primary.candidateId; const finalName = idt?.candidateName ?? primary.candidateName ?? subs.find((s) => s.candidateName)?.candidateName;
+    if (exam.submissions.some((s) => !ids.includes(s.id) && s.candidateId.toLowerCase() === finalId.toLowerCase())) throw new ExamInputError('DUPLICATE_IDENTITY', `Another script (not selected) already has the identity ${finalId}. Select it too, or correct the identity.`, 409);
+    // Build the combined file from the untouched originals. Nothing is recompressed; nothing is deleted.
+    const files = await Promise.all(subs.map(async (s) => ({ submissionId: s.id, data: (await deps.fileStore.read(s.fileId, userId)).data, mime: s.mime })));
+    let built: { pdf: Buffer; pages: number };
+    try { built = await buildMergedPdf(files, order); } catch (e) { throw new ExamInputError('MERGE_FAILED', `The pages could not be combined${e instanceof Error ? `: ${e.message}` : ''}. Nothing was changed.`, 422); }
+    if (deps.maxPages && built.pages > deps.maxPages) throw new ExamInputError('TOO_MANY_PAGES', `The merged script would have ${built.pages} pages; the limit is ${deps.maxPages}.`, 413);
+    const stored = await deps.fileStore.put({ userId, name: `${finalId}-merged.pdf`, mime: 'application/pdf', kind: 'pdf', data: built.pdf, ttlMs: RETENTION_MS });
+    const mergeId = randomUUID(); const merged: number[][] = subs.map((s) => order.flatMap((r, i) => (r.submissionId === s.id ? [i + 1] : [])));
+    await mutate(userId, examId, (e) => {
+      // Re-check inside the save: nothing may have changed since the plan was made.
+      const cur = ids.map((id) => e.submissions.find((s) => s.id === id));
+      if (cur.some((s) => !s)) throw new ExamInputError('CHANGED', 'A selected script changed while merging. Nothing was changed; try again.', 409);
+      if (cur.some((s) => isReleased(e.results[s!.id]))) throw new ExamInputError('MERGE_BLOCKED', 'Results were released while merging. Nothing was changed.', 409);
+      if (mergeBlockers(e, ids).length) throw new ExamInputError('MERGE_BLOCKED', mergeBlockers(e, ids)[0], 409);
+      const snap = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
+      const results: Record<string, CandidateResult> = {}; for (const id of ids) if (e.results[id]) results[id] = snap(e.results[id]);
+      const rec: MergeRecord = { id: mergeId, at: now(), by: userId, primaryId: primaryId, mergedFileId: stored.id, order: order.map((r) => ({ ...r })), excluded: excluded.map((x) => ({ submissionId: x.submissionId, page: x.page, reason: x.reason ?? 'left out' })),
+        before: snap(e.submissions.find((s) => s.id === primaryId)!), removed: snap(ids.filter((id) => id !== primaryId).map((id) => e.submissions.find((s) => s.id === id)!)), results, ledger: snap((e.pages ?? []).filter((p) => ids.includes(p.submissionId))) };
+      const p = e.submissions.find((s) => s.id === primaryId)!;
+      // Every original file stays listed, even when a script that was already merged is merged again: its sources are carried over with their new page numbers.
+      const where = (subId: string, page: number) => order.findIndex((r) => r.submissionId === subId && r.page === page) + 1;
+      const sources = cur.flatMap((s, i) => (s!.sources?.length
+        ? s!.sources.map((o) => ({ ...o, mergedPages: o.mergedPages.map((j) => where(s!.id, j)).filter((n) => n > 0) }))
+        : [{ submissionId: s!.id, candidateId: s!.candidateId, ...(s!.candidateName ? { candidateName: s!.candidateName } : {}), fileId: s!.fileId, ...(s!.originalFileId ? { originalFileId: s!.originalFileId } : {}), fileName: s!.fileName, mime: s!.mime, sha256: s!.sha256, pages: s!.pages, uploadedAt: s!.uploadedAt, mergedPages: merged[i] }]));
+      const via = cur.some((s) => s!.via === 'ai_app') ? 'ai_app' as const : p.via;
+      p.candidateId = finalId; if (finalName) p.candidateName = finalName; if (finalId !== rec.before.candidateId) p.identity = 'manifest';
+      p.fileId = stored.id; p.fileName = `${finalId}-merged.pdf`; p.mime = 'application/pdf'; p.sha256 = sha256(built.pdf); p.pages = built.pages; p.state = 'queued'; p.stateAt = now();
+      for (const k of ['documentId', 'recognitionCached', 'recognitionKey', 'activity', 'error', 'typed', 'scanOnly', 'originalFileId', 'boundary', 'ledgered', 'fromChat'] as const) delete (p as Partial<Submission>)[k];
+      if (via) p.via = via; else delete p.via;
+      p.sources = sources; p.mergeId = mergeId;
+      e.submissions = e.submissions.filter((s) => s.id === primaryId || !ids.includes(s.id));
+      for (const id of ids) delete e.results[id];
+      e.pages = (e.pages ?? []).filter((x) => !ids.includes(x.submissionId));
+      // The old marked copies belonged to the old scripts; the merged script gets a new one when it is marked.
+      for (const set of e.artifacts) for (const id of ids) { delete set.candidatePdfs?.[id]; delete set.candidatePdfStamps?.[id]; }
+      (e.merges ??= []).push(rec); e.resultRevision++;
+      audit(e, { type: 'merge', actor: userId, submissionId: primaryId, candidateId: finalId, before: { scripts: rec.before ? [rec.before.candidateId, ...rec.removed.map((s) => s.candidateId)] : [] }, after: { pages: built.pages, mergeId, excluded: rec.excluded.length } });
+    });
+    return { mergeId, candidateId: finalId, candidateName: finalName ?? null, pages: built.pages, merged: subs.length, excluded: excluded.length, state: 'queued', note: 'The merged script will be read and marked as one. Undo is available until results are released.' };
+  }
+
+  async function undoMerge(userId: string, examId: string, mergeId: string) {
+    const exam = await load(userId, examId); assertActive(exam);
+    const rec = (exam.merges ?? []).find((m) => m.id === mergeId); if (!rec) throw new ExamInputError('UNKNOWN_MERGE', 'No such merge.', 404);
+    if (rec.undoneAt) throw new ExamInputError('ALREADY_UNDONE', 'This merge was already undone.', 409);
+    const cur = exam.submissions.find((s) => s.id === rec.primaryId);
+    if (!cur || cur.mergeId !== rec.id) throw new ExamInputError('CANNOT_UNDO', 'This script was changed after the merge (for example merged again). Undo the later merge first.', 409);
+    if (isReleased(exam.results[cur.id])) throw new ExamInputError('CANNOT_UNDO', 'The merged script has released results, so the merge cannot be undone.', 409);
+    if (['validating', 'recognizing', 'matching_questions', 'marking', 'verifying', 'generating_artifacts'].includes(cur.state) || mergeBlockers(exam, [cur.id]).length) throw new ExamInputError('CANNOT_UNDO', 'The merged script is being read or marked. Wait for it to finish, then undo.', 409);
+    const back = [rec.before, ...rec.removed];
+    for (const b of back) if (b.id !== cur.id && exam.submissions.some((s) => s.candidateId.toLowerCase() === b.candidateId.toLowerCase())) throw new ExamInputError('CANNOT_UNDO', `Another script now has the identity ${b.candidateId}. Change one of them first.`, 409);
+    await mutate(userId, examId, (e) => {
+      const snap = <T,>(x: T): T => JSON.parse(JSON.stringify(x)); const r = e.merges!.find((m) => m.id === mergeId)!;
+      const idx = e.submissions.findIndex((s) => s.id === r.primaryId); if (r.discardedResult === undefined && e.results[r.primaryId]) r.discardedResult = snap(e.results[r.primaryId]);
+      e.submissions[idx] = snap(r.before); for (const s of r.removed) e.submissions.push(snap(s));
+      for (const b of back) delete e.results[b.id]; for (const [id, res] of Object.entries(r.results)) e.results[id] = snap(res);
+      e.pages = [...(e.pages ?? []).filter((x) => !back.some((b) => b.id === x.submissionId)), ...snap(r.ledger)];
+      for (const set of e.artifacts) for (const b of back) { delete set.candidatePdfs?.[b.id]; delete set.candidatePdfStamps?.[b.id]; }
+      r.undoneAt = now(); r.undoneBy = userId; e.resultRevision++;
+      audit(e, { type: 'unmerge', actor: userId, submissionId: r.primaryId, candidateId: r.before.candidateId, after: { restored: back.map((b) => b.candidateId), mergeId } });
+    });
+    return { mergeId, restored: back.map((b) => ({ candidateId: b.candidateId, pages: b.pages })) };
+  }
+
+  async function listMerges(userId: string, examId: string) {
+    const e = await load(userId, examId);
+    return (e.merges ?? []).map((m) => { const p = e.submissions.find((s) => s.id === m.primaryId); return { mergeId: m.id, at: m.at, primary: p?.candidateId ?? m.before.candidateId, scripts: [m.before, ...m.removed].map((s) => ({ candidateId: s.candidateId, pages: s.pages })), pages: m.order.length, excluded: m.excluded.length, undone: !!m.undoneAt, canUndo: !m.undoneAt && p?.mergeId === m.id && !isReleased(e.results[m.primaryId]) }; });
+  }
+
   async function archiveExam(userId: string, examId: string) {
     const exam = await load(userId, examId); if (exam.archivedAt) return archiveSummary(exam);
     if (exam.runs.some((r) => !['completed', 'completed_with_warnings', 'failed', 'cancelled'].includes(r.state))) throw new ExamInputError('MARKING_IN_PROGRESS', 'Marking is still running. Archive it when it finishes.', 409);
@@ -1638,6 +1751,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
+    previewMerge, mergeScripts, undoMerge, listMerges,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }
