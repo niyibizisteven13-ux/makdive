@@ -255,6 +255,8 @@ export interface AuditEvent {
 export interface ArtifactSet {
   id: string;
   resultRevision: number;
+  /** The drawing rules this set was made with. A set made with older rules is redrawn when asked for, even if the marks have not changed. */
+  renderVersion?: number;
   createdAt: string;
   status: 'generating' | 'ready' | 'failed';
   error?: string;

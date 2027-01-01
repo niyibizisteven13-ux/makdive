@@ -117,7 +117,7 @@ export const isReleased = (r: CandidateResult | undefined) => !!r?.released && r
 /** Stamp of what a candidate PDF was drawn from (result version and release state). */
 /** A marked paper is redrawn when marks, release, corrections or the student's identity (id) change. */
 /** Bumped when the drawing of marked papers improves, so earlier marked papers are redrawn once (their marks are not touched). */
-const RENDER_VERSION = 3;
+import { RENDER_VERSION } from './renderVersion.js';
 /** A marked paper is redrawn when the marks change, and also when the reading it was drawn from changes (the positions come from the reading). */
 const readKey = (sub?: { documentId?: string; reading?: { at: string } }) => `${sub?.documentId ?? ''}${sub?.reading ? `@${sub.reading.at}` : ''}`;
 const pdfStamp = (r: CandidateResult, corrections = true, reading = '') => `${r.updatedAt}|${isReleased(r) ? 'released' : 'draft'}${corrections ? '' : '|no-corrections'}|${r.candidateId}|r${RENDER_VERSION}${reading ? `|${reading}` : ''}`;
@@ -1625,7 +1625,7 @@ export function createExamService(deps: ExamDeps) {
     const runId = exam.runs[exam.runs.length - 1]?.id ?? 'none';
     const schemeVersion = Object.values(exam.results)[0]?.schemeVersion ?? confirmedScheme(exam)?.version ?? 0;
     const prev = exam.artifacts.find((a) => a.status === 'ready');
-    const set: ArtifactSet = { id: randomUUID(), resultRevision: exam.resultRevision, createdAt: generatedAt, status: 'generating', candidatePdfs: {}, candidatePdfStamps: {}, problems: [] };
+    const set: ArtifactSet = { id: randomUUID(), resultRevision: exam.resultRevision, createdAt: generatedAt, status: 'generating', renderVersion: RENDER_VERSION, candidatePdfs: {}, candidatePdfStamps: {}, problems: [] };
     const files: BundleFile[] = [];
     const pdfPaths: Record<string, string> = {};
     const usedNames = new Set<string>();
@@ -1747,8 +1747,8 @@ export function createExamService(deps: ExamDeps) {
     if (!Object.keys(exam.results).length) throw new ExamInputError('NOTHING_TO_EXPORT', 'No marked scripts to export yet.', 409);
     await requirePremium(userId);
     const latest = exam.artifacts.find((a) => a.status === 'ready');
-    if (latest && latest.resultRevision === exam.resultRevision) return { job: null, artifact: latest, fresh: true };
-    const { job } = await deps.queue.submit<ExportJobPayload>({ type: 'exam.export', ownerId: userId, payload: { examId, revision: exam.resultRevision }, idempotencyKey: `${examId}:export:${exam.resultRevision}` });
+    if (latest && latest.resultRevision === exam.resultRevision && (latest.renderVersion ?? 0) === RENDER_VERSION) return { job: null, artifact: latest, fresh: true };
+    const { job } = await deps.queue.submit<ExportJobPayload>({ type: 'exam.export', ownerId: userId, payload: { examId, revision: exam.resultRevision }, idempotencyKey: `${examId}:export:${exam.resultRevision}:r${RENDER_VERSION}:${latest?.id.slice(0, 8) ?? 'none'}` });
     return { job, artifact: latest ?? null, fresh: false };
   }
 

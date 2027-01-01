@@ -534,6 +534,13 @@ test('CROWDED PAGE (the ECO2131 case): full-width handwriting leaves no margin, 
   const out = (await fileStore.read(art.candidatePdfs[sid], U)).data; if (process.env.KEEP_PDF_CROWDED) await fs.writeFile(process.env.KEEP_PDF_CROWDED, out);
   for (const r of ROWS) assert.equal(await redIn(out, 1, { x0: r.x0 / 1000 + 0.004, y0: r.y / 1400 + 0.004, x1: r.x1 / 1000 - 0.004, y1: (r.y + 30) / 1400 }), 0, 'nothing is drawn over the handwriting');
   assert.equal((await PDFDocument.load(out)).getPageCount(), 2, 'one scanned page plus the summary'); assert.ok(!(await pdfText(out)).includes('Mark listed here only'), 'nothing was left to the summary page');
+
+  // THE STALE REPORT: a paper drawn by an older version says 0 placed. Asking again must redraw it (same marks, same revision) and the report must then agree with the preview.
+  const oldStamp = art.candidatePdfStamps[sid]; await examStore.update(examId, U, (e: any) => { const a = e.artifacts.find((x: any) => x.id === art.id); a.renderVersion = 3; a.placement[sid] = { placed: 0, summaryOnly: ['1', '2', '3', '4'], reasons: [] }; a.candidatePdfStamps[sid] = oldStamp.replace(/\|r4/, '|r3'); });
+  const again = await bare.requestExport(U, examId); assert.equal(again.fresh, false, 'a paper drawn by older rules is not treated as up to date');
+  const end2 = Date.now() + 90000; let art2: any; while (Date.now() < end2) { const e = await examStore.get(examId, U); art2 = e.artifacts.find((a: any) => a.status === 'ready' && (a.renderVersion ?? 0) === 4 && a.resultRevision === e.resultRevision); if (art2) break; await new Promise((r) => setTimeout(r, 300)); }
+  assert.ok(art2, 'redrawn with the current rules'); assert.equal(art2.placement[sid].placed, 4, JSON.stringify(art2.placement[sid])); assert.equal(art2.placement[sid].summaryOnly.length, 0);
+  const preview = await bare.previewAnnotatedPage(U, examId, REG, 1); assert.equal(preview.marksPlacedBesideAnswers, art2.placement[sid].placed, 'the preview and the finish report agree'); assert.equal((await bare.requestExport(U, examId)).fresh, true, 'and now it is up to date');
 });
 
 test('PACKED PAGE: edge-to-edge writing with no gaps at all: marks go to the nearest free space, joined to their answer by an arrow or carrying the question number, never over writing', { timeout: 240_000 }, async () => {

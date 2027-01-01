@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import { RENDER_VERSION } from './renderVersion.js';
 import type { OwnedRecordStore } from '../storage/ownedRecordStore.js';
 import type { DocumentService } from '../documents/service.js';
 import { currentSummaries, openFlags, schemeOf, effectiveMarks } from './results.js';
@@ -268,7 +269,7 @@ export function createExternalMarking(deps: ExternalDeps) {
     const r = await deps.requestExport(userId, examId).catch((err: { message?: string }) => fail('EXPORT_FAILED', String(err?.message ?? 'The marked papers could not be started.').slice(0, 200)));
     // Wait for the marked papers to be drawn (they usually take seconds) so the answer says where the marks really landed, not what was hoped.
     const deadline = Date.now() + Number(process.env.MCP_EXPORT_WAIT_MS ?? 40_000); let art: ExamRecord['artifacts'][number] | undefined; let cur = after;
-    for (;;) { cur = await load(userId, examId); art = cur.artifacts.find((a) => a.status === 'ready' && a.resultRevision === cur.resultRevision); if (art || Date.now() >= deadline) break; await new Promise((res) => setTimeout(res, 1500)); }
+    for (;;) { cur = await load(userId, examId); art = cur.artifacts.find((a) => a.status === 'ready' && a.resultRevision === cur.resultRevision && (a.renderVersion ?? 0) === RENDER_VERSION); if (art || Date.now() >= deadline) break; await new Promise((res) => setTimeout(res, 1500)); }
     const placement = art ? cur.submissions.filter((s) => cur.results[s.id]).map((s) => { const p = art!.placement?.[s.id]; return { registrationNumber: s.candidateId, reader: s.reading ? { state: s.reading.state, ...(s.reading.message ? { why: s.reading.message } : {}) } : null, markedPaper: !!art!.candidatePdfs[s.id], marksBesideAnswers: p ? p.placed : null, ...(p?.arrows ? { withAnArrow: p.arrows } : {}), ...(p?.labelled ? { labelledWithQuestionNumber: p.labelled } : {}), onSummaryPageOnly: p?.summaryOnly ?? [], why: [...new Set((p?.reasons ?? []).map((x) => x.reason))] }; }) : null;
     const loose = placement?.filter((p) => p.onSummaryPageOnly.length || p.marksBesideAnswers === 0) ?? [];
     return {
