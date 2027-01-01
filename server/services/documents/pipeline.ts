@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import type { ProviderAdapter } from '../ai/providers/types.js';
-import { loadPages } from './pages.js';
+import { openPages, DocumentInputError, type SourcePage } from './pages.js';
 import { cropRegion, preprocessPage, type PageQuality } from './preprocess.js';
 import { recognizePage, type Region } from './recognize.js';
 import { ocrLanguagesFromEnv, reviewThreshold, summarize, verifyPage, type IndependentOcr, type ReviewThreshold, type VerifiedElement } from './verify.js';
@@ -106,8 +106,14 @@ function textLayerElements(text: string): VerifiedElement[] {
   }));
 }
 
+/** Pages rendered and read together. Small enough that memory stays flat, large enough to keep every reader busy. */
+const PAGE_CHUNK = Math.max(4, Number(process.env.DOC_PAGE_CHUNK) || 8);
+
 export async function processDocument(data: Buffer, filename: string, deps: PipelineDeps, opts: PipelineOptions = {}): Promise<DocumentResult> {
-  const { pages: src, format, totalPages } = await loadPages(data, filename, { maxPages: opts.maxPages, pdfScale: Number(process.env.DOC_PDF_SCALE) > 0 ? Number(process.env.DOC_PDF_SCALE) : 3 });
+  // Pages are opened and read a few at a time, so a script or class file of any length keeps memory flat. `maxPages` is an optional ceiling only.
+  const source = await openPages(data, filename, { pdfScale: Number(process.env.DOC_PDF_SCALE) > 0 ? Number(process.env.DOC_PDF_SCALE) : 3 });
+  const { format, totalPages } = source;
+  if (opts.maxPages && totalPages > opts.maxPages) { await source.close(); throw new DocumentInputError('TOO_MANY_PAGES', `The ${format === 'pdf' ? 'PDF' : 'image'} has ${totalPages} pages; at most ${opts.maxPages} can be processed in one job. Split it into smaller files.`); }
   const threshold = opts.reviewThreshold ?? reviewThreshold();
   const secondReadMode: 'off' | 'auto' | 'always' = opts.secondRead ?? ((process.env.DOC_SECOND_READ as 'off' | 'auto' | 'always') || 'off');
   const tilingMode: TilingMode = opts.tiling ?? ((process.env.DOC_TILING as TilingMode) || 'auto');
@@ -124,9 +130,9 @@ export async function processDocument(data: Buffer, filename: string, deps: Pipe
   // tiles run at the same time; every vision call goes through the shared process-wide limiter.
   const vision = <T>(fn: () => Promise<T>) => visionCalls.run(fn);
   let done = 0;
-  const step = (page: number, stage: string, extra: number) => opts.progress?.(`page ${page} of ${src.length}: ${stage}`, Math.min(95, Math.round((done / src.length) * 90) + extra));
+  const step = (page: number, stage: string, extra: number) => opts.progress?.(`page ${page} of ${totalPages}: ${stage}`, Math.min(95, Math.round((done / Math.max(1, totalPages)) * 90) + extra));
 
-  const processed = await mapPool(src, pageConcurrency(), async (sp): Promise<ProcessedPage> => {
+  const processPage = async (sp: SourcePage): Promise<ProcessedPage> => {
     if (opts.signal?.aborted) throw opts.signal.reason;
     await step(sp.page, 'preprocessing', 5);
     // Keep up to 4000 px so tiles can read small handwriting at (near) native resolution.
@@ -148,7 +154,7 @@ export async function processDocument(data: Buffer, filename: string, deps: Pipe
     if (opts.pageCache) {
       pageKey = createHash('sha256').update(JSON.stringify({ img: createHash('sha256').update(sp.image).digest('hex'), page: sp.page, v: PIPELINE_VERSION, model: deps.model, lang: opts.languageHint ?? null, tiling: tilingMode, second: secondReadMode, cleanup: opts.cleanup !== false, force: !!opts.forceRecognition, cross: opts.crossCheck !== false, thr: threshold })).digest('hex');
       const hit = await opts.pageCache.get(pageKey).catch(() => null);
-      if (hit && hit.page === sp.page) { cropSources.set(sp.page, pre.processed); usedModel = true; done++; await opts.onPage?.(hit, true); return hit; }
+      if (hit && hit.page === sp.page) { if (hit.elements.some((e) => e.needsReview) || hit.quality.warnings.length) cropSources.set(sp.page, pre.processed); usedModel = true; done++; await opts.onPage?.(hit, true); return hit; }
     }
     await step(sp.page, 'recognising', 10);
     const modelImage = await sharp(pre.processed).resize({ width: MODEL_MAX_SIDE, height: MODEL_MAX_SIDE, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
@@ -223,7 +229,8 @@ export async function processDocument(data: Buffer, filename: string, deps: Pipe
       pageQualityWarnings: pre.quality.warnings, threshold, preSignals, alternates, signal: opts.signal,
     });
     const quality = pre.quality;
-    cropSources.set(sp.page, pre.processed);
+    // Only pages with something to check keep their picture for the review crops; the rest are released at once (memory stays flat on long files).
+    if (v.elements.some((e) => e.needsReview) || quality.warnings.length) cropSources.set(sp.page, pre.processed);
     done++;
     const out: ProcessedPage = {
       page: sp.page, source: 'recognition', width: pre.width, height: pre.height, deskewDegrees: pre.deskewDegrees, transforms: pre.transforms, quality,
@@ -233,8 +240,13 @@ export async function processDocument(data: Buffer, filename: string, deps: Pipe
     if (opts.pageCache && pageKey) await opts.pageCache.put(pageKey, out).catch(() => undefined);
     await opts.onPage?.(out, false);
     return out;
-  });
-  pages.push(...processed);
+  };
+  try {
+    for (let from = 1; from <= totalPages; from += PAGE_CHUNK) {
+      if (opts.signal?.aborted) throw opts.signal.reason;
+      pages.push(...await mapPool(await source.read(from, PAGE_CHUNK), pageConcurrency(), processPage));
+    }
+  } finally { await source.close(); }
 
   // Arithmetic consistency across the whole document (algebraic check, separate from transcription checks).
   const all = pages.flatMap((p) => p.elements);
@@ -265,7 +277,6 @@ export async function processDocument(data: Buffer, filename: string, deps: Pipe
     }
     p.needsReview = p.elements.some((e) => e.needsReview) || (p.source === 'recognition' && p.quality.warnings.length > 0);
   }
-  if (totalPages > src.length) limitations.add(`Only the first ${src.length} of ${totalPages} pages were processed.`);
   if (pages.some((p) => p.source === 'recognition' && !p.tiling && Math.max(p.width, p.height) > MODEL_MAX_SIDE)) limitations.add(`Pages larger than ${MODEL_MAX_SIDE} px were read at reduced size without close-up tiles (tiling was off or not needed by the auto rule).`);
   if (pages.some((p) => p.secondRead)) limitations.add('Handwritten pages were read twice (the whole page, then two framed bands). Where the two readings differ the element is flagged for review with both readings kept; two readings agreeing is stronger evidence than one, not proof.');
   if (pages.some((p) => p.tiling && !p.secondRead)) limitations.add('Dense pages were also read in overlapping close-up tiles. Where the two readings differ the element is flagged; the close-up reading is used when the element lies inside one tile, and the other reading is kept as an alternate.');

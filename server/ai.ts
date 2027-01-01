@@ -17,7 +17,7 @@ const envMs = (name: string, fallback: number) => (Number(process.env[name]) > 0
 export const fileStore = new FileStore({
   dir: process.env.FILE_STORE_DIR ?? './data/generated',
   secret: getFileUrlSecret(),
-  maxFileBytes: (Number(process.env.FILE_STORE_MAX_MB) > 0 ? Number(process.env.FILE_STORE_MAX_MB) : 200) * 1024 * 1024,
+  maxFileBytes: (Number(process.env.FILE_STORE_MAX_MB) > 0 ? Number(process.env.FILE_STORE_MAX_MB) : 2048) * 1024 * 1024,
 });
 
 export const fileJobQueue = new FileJobQueue({

@@ -84,6 +84,8 @@ export interface ExamDeps {
 }
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** A PDF longer than this is assumed to hold several students unless told otherwise (CLASS_FILE_MIN_PAGES). Not a limit: any length can be one script. */
+const CLASS_FILE_MIN_PAGES = Math.max(2, Number(process.env.CLASS_FILE_MIN_PAGES) || 40);
 
 /** Released and unchanged since: any later change to marks or layout makes the PDF a draft again. */
 export const isReleased = (r: CandidateResult | undefined) => !!r?.released && r.released.resultUpdatedAt === r.updatedAt;
@@ -135,7 +137,7 @@ export function createExamService(deps: ExamDeps) {
   const OVERNIGHT_CONCURRENCY = 200;
   const OVERNIGHT_BUDGET_MS = 24 * 3600_000;
   const queueFor = (run: Pick<MarkingRun, 'mode'> | undefined) => (run?.mode === 'overnight' && deps.overnightQueue ? deps.overnightQueue : deps.queue);
-  const maxCandidates = deps.maxCandidates ?? 100;
+  const maxCandidates = deps.maxCandidates ?? Number.MAX_SAFE_INTEGER;
 
   // Live viewers of an exam's events (this process). Other processes replay from the stored record.
   const listeners = new Map<string, Set<(ev: ExamEvent) => void>>();
@@ -434,13 +436,14 @@ export function createExamService(deps: ExamDeps) {
    * the file name, otherwise a new sequential id (reported back so the teacher can see the mapping).
    * Never reads identity from handwriting on the page.
    */
-  async function addSubmissions(userId: string, examId: string, files: UploadFile[], mapping: CandidateMapping[] = [], opts: { pagesPerStudent?: number; onSplit?: (fileName: string, students: number) => void; forMarking?: boolean } = {}) {
+  async function addSubmissions(userId: string, examId: string, files: UploadFile[], mapping: CandidateMapping[] = [], opts: { wholeFile?: boolean; pagesPerStudent?: number; onSplit?: (fileName: string, students: number) => void; forMarking?: boolean } = {}) {
     const exam = await load(userId, examId); assertActive(exam);
     try { files = await expandArchives(files); } catch (e) { if (e instanceof InputError) throw new ExamInputError('UNREADABLE', e.message); throw e; }
     if (!files.length) throw new ExamInputError('NO_FILES', 'Attach at least one candidate script.');
     // One PDF with the whole class: cut into one script per student (every N pages when the teacher said so,
     // otherwise where the AI sees a new student start).
     const splitErrors: Array<{ fileName: string; code: string; reason: string }> = [];
+    const mappedNames = new Set(mapping.map((m) => m.fileName.toLowerCase()));
     const expanded: UploadFile[] = [];
     const scans = new Set<UploadFile>();
     for (const f of files) {
@@ -452,7 +455,10 @@ export function createExamService(deps: ExamDeps) {
       let pages = 0;
       if (isPdf(f)) { try { pages = (await PDFDocument.load(f.buffer, { ignoreEncryption: true })).getPageCount(); } catch { pages = 0; } }
       const perStudent = opts.pagesPerStudent;
-      if (!pages || (perStudent ? pages <= perStudent : pages <= (deps.maxPages ?? 20))) { expanded.push(f); continue; }
+      // A long PDF is taken for a whole class (and cut into students) unless it is clearly one student's: the lecturer said so, gave it a
+      // registration number, or it is no longer than a long script. This is a guess about the file, not a limit on its length.
+      const oneStudent = opts.wholeFile || mappedNames.has(f.name.toLowerCase());
+      if (!pages || oneStudent || (perStudent ? pages <= perStudent : pages <= CLASS_FILE_MIN_PAGES)) { expanded.push(f); continue; }
       try {
         const agent = perStudent ? null : await deps.agent(userId);
         const splitModel = process.env.EXAM_SPLIT_MODEL || agent?.model;
@@ -487,8 +493,8 @@ export function createExamService(deps: ExamDeps) {
           try { f = { name: f.name, buffer: await typedToPdf(f), mime: 'application/pdf' }; } catch (e) { throw new ExamInputError('UNREADABLE', e instanceof Error ? e.message : `${f.name} could not be read.`); }
         }
         const info = await inspectFile(f);
-        if (exam.submissions.reduce((sum, sub) => sum + sub.pages, 0) + accepted.reduce((sum, sub) => sum + sub.pages, 0) + info.pages > (deps.maxBatchPages ?? 50)) throw new ExamInputError('BATCH_PAGE_LIMIT', 'This batch has too many pages. Start another assessment.', 413);
-        if (info.pages > (deps.maxPages ?? 20)) throw new ExamInputError('TOO_MANY_PAGES', `${f.name} has ${info.pages} pages; the limit is ${deps.maxPages ?? 20}.`, 413);
+        if (exam.submissions.reduce((sum, sub) => sum + sub.pages, 0) + accepted.reduce((sum, sub) => sum + sub.pages, 0) + info.pages > (deps.maxBatchPages ?? Number.MAX_SAFE_INTEGER)) throw new ExamInputError('BATCH_PAGE_LIMIT', 'This batch has too many pages. Start another assessment.', 413);
+        if (deps.maxPages && info.pages > deps.maxPages) throw new ExamInputError('TOO_MANY_PAGES', `${f.name} has ${info.pages} pages; the limit is ${deps.maxPages}.`, 413);
         const hash = sha256((typedOriginal ?? f).buffer);
         if (hashes.has(hash)) throw new ExamInputError('DUPLICATE', `${f.name} is identical to the script of ${hashes.get(hash)}.`, 409);
         const m = byFile.get(f.name.toLowerCase());

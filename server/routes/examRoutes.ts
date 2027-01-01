@@ -77,7 +77,7 @@ export const examsRouter = Router();
  * Upload links for the AI connector: a signed, two-hour link opens a plain page where the lecturer drops a whole
  * folder of scripts. It can only add scripts to one exam and reads nothing. Mounted at the site root, no sign-in.
  */
-const MAX_FILE_BYTES = (Number(process.env.MAX_UPLOAD_MB) > 0 ? Number(process.env.MAX_UPLOAD_MB) : 200) * 1024 * 1024;
+const MAX_FILE_BYTES = (Number(process.env.MAX_UPLOAD_MB) > 0 ? Number(process.env.MAX_UPLOAD_MB) : 2048) * 1024 * 1024;
 
 export function createUploadLinkRouter() {
   const r = Router();
@@ -311,7 +311,8 @@ examsRouter.post('/:examId/submissions', withFiles([{ name: 'scripts', maxCount:
     if (typeof req.body?.mapping === 'string') {
       mapping = mapping.concat(z.array(z.object({ fileName: z.string().min(1).max(200), candidateId: z.string().min(1).max(40), candidateName: z.string().max(120).optional() }).strict()).max(500).parse(JSON.parse(req.body.mapping)) as CandidateMapping[]);
     }
-    const out = await examService.addSubmissions(userIdOf(req), req.params.examId, scripts, mapping);
+    const perStudent = Number(req.body?.pagesPerStudent); const wholeFile = String(req.body?.wholeFile ?? '') === 'true';
+    const out = await examService.addSubmissions(userIdOf(req), req.params.examId, scripts, mapping, { ...(perStudent >= 1 && perStudent <= 1000 ? { pagesPerStudent: Math.floor(perStudent) } : {}), ...(wholeFile ? { wholeFile } : {}) });
     res.status(out.accepted.length ? 201 : 422).json({ accepted: out.accepted.map((s) => ({ id: s.id, candidateId: s.candidateId, fileName: s.fileName, identity: s.identity, pages: s.pages })), rejected: out.rejected, requestId: rid(req) });
   } catch (err) { fail(req, res, err); }
 });

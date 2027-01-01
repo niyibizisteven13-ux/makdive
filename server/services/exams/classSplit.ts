@@ -14,7 +14,6 @@ import { visionCalls } from '../../utils/concurrency.js';
 
 export interface ClassPiece { name: string; buffer: Buffer; pages: number; firstPage: number; writtenName: string | null }
 
-const MAX_CLASS_PAGES = 2000;
 const PER_CALL = 8;
 const PREVIEW_CHUNK = 40;
 
@@ -78,7 +77,6 @@ export async function cutPdf(pdf: Buffer, startPages: number[], baseName: string
 export async function splitClassPdf(pdf: Buffer, fileName: string, opts: { pagesPerStudent?: number; ai?: { adapter: ProviderAdapter; model: string }; signal?: AbortSignal; onUsage?: (u: { input: number; output: number }) => void }): Promise<ClassPiece[]> {
   const base = fileName.replace(/\.pdf$/i, '').slice(0, 60) || 'class';
   const total = (await PDFDocument.load(pdf, { ignoreEncryption: true })).getPageCount();
-  if (total > MAX_CLASS_PAGES) throw new Error(`${fileName} has ${total} pages; at most ${MAX_CLASS_PAGES} can be marked in one job.`);
   if (opts.pagesPerStudent && opts.pagesPerStudent > 0) {
     const n = Math.floor(opts.pagesPerStudent);
     return cutPdf(pdf, Array.from({ length: Math.ceil(total / n) }, (_, i) => i * n + 1), base);

@@ -4,7 +4,7 @@ import { prisma } from '../db.js';
  * A daily cap on scripts marked per account, so opening sign-up cannot run up an unbounded AI bill. Counts live in the database
  * (one small row per account per day) and reset at midnight UTC. MARKING_DAILY_SCRIPTS changes the cap.
  */
-export const dailyCap = (): number => (Number(process.env.MARKING_DAILY_SCRIPTS) > 0 ? Math.floor(Number(process.env.MARKING_DAILY_SCRIPTS)) : 100);
+export const dailyCap = (): number => (/^\s*(unlimited|none|off)\s*$/i.test(process.env.MARKING_DAILY_SCRIPTS ?? '') ? Number.MAX_SAFE_INTEGER : Number(process.env.MARKING_DAILY_SCRIPTS) > 0 ? Math.floor(Number(process.env.MARKING_DAILY_SCRIPTS)) : 100);
 const day = (now = new Date()) => now.toISOString().slice(0, 10);
 const keyOf = (userId: string, now?: Date) => `usage:marking:${userId}:${day(now)}`;
 

@@ -39,7 +39,8 @@ export const documentService = createDocumentService({
   vision: async () => visionTarget(),
   agent: (userId) => userAgentTarget(userId, ''),
   ocr: process.env.DOC_OCR_CROSSCHECK === 'false' ? undefined : tesseractOcr,
-  maxPages: num(process.env.DOC_MAX_PAGES, 40),
+  // No page ceiling unless DOC_MAX_PAGES is set: pages are read a few at a time.
+  maxPages: num(process.env.DOC_MAX_PAGES, Number.MAX_SAFE_INTEGER),
 });
 
 /** Exams and everything in them are deleted 30 days after the last change (stated on the privacy page). */
@@ -52,8 +53,8 @@ export const examService = createExamService({
   visionAvailable: () => visionTarget() !== null,
   disableScanGrading: true,
   maxPages: markingLimits.maxPagesPerPaper,
-  // One exam may hold at most this many scripts (default 100), and each account may mark a capped number a day (see usageLimit.ts).
-  maxCandidates: Math.min(markingLimits.maxCandidates, num(process.env.EXAM_MAX_SCRIPTS, 100)),
+  // No ceiling on scripts per exam unless EXAM_MAX_SCRIPTS is set. The daily allowance per account is separate (see usageLimit.ts).
+  maxCandidates: Math.min(markingLimits.maxCandidates, num(process.env.EXAM_MAX_SCRIPTS, Number.MAX_SAFE_INTEGER)),
   beforeAi: async (userId) => { const g = await markingAllowance(userId); if (!g.allowed) throw new JobError('MARKING_LIMIT', g.message ?? 'Daily marking limit reached.'); },
   onUsage: (userId, u) => { if (u.what === 'mark' || u.what === 'remark') void addScriptsMarked(userId).catch(() => undefined); },
   maxBatchPages: markingLimits.maxBatchPages,
@@ -68,7 +69,7 @@ export const examService = createExamService({
  */
 const RECORDS_RETENTION_MS = num(process.env.RECORDS_RETENTION_DAYS, 5 * 365) * 24 * 60 * 60 * 1000;
 export const recordStore = new OwnedRecordStore<StudentRecord>(process.env.RECORDS_DIR ?? './data/records', RECORDS_RETENTION_MS);
-const recordFiles = new FileStore({ dir: process.env.RECORD_FILES_DIR ?? './data/record-files', secret: getFileUrlSecret(), defaultTtlMs: RECORDS_RETENTION_MS, maxFileBytes: num(process.env.MAX_UPLOAD_MB, 200) * 1024 * 1024 });
+const recordFiles = new FileStore({ dir: process.env.RECORD_FILES_DIR ?? './data/record-files', secret: getFileUrlSecret(), defaultTtlMs: RECORDS_RETENTION_MS, maxFileBytes: num(process.env.MAX_UPLOAD_MB, 2048) * 1024 * 1024 });
 /** Profile and passkeys: kept five years after the last change, like the records. */
 export const accountStore = new OwnedRecordStore<AccountRecord>(process.env.ACCOUNT_DIR ?? './data/account', RECORDS_RETENTION_MS);
 export const account = createAccount(accountStore);
