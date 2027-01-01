@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import AppShell from '../components/AppShell';
-import type { User } from '../auth/authService';
 import { authFetch } from '../utils/authFetch';
 
 /**
@@ -31,12 +29,12 @@ const CSS = `
 .sh-note{color:var(--mute);font-size:12.5px;margin:0}
 `;
 
-export default function SharesPage({ user }: { user?: User | null }) {
+export function SharePanel({ examId: preset, onClose }: { examId?: string; onClose?: () => void }) {
   const [exams, setExams] = useState<Exam[]>([]); const [links, setLinks] = useState<Link[] | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [copied, setCopied] = useState('');
-  const [examId, setExamId] = useState(''); const [who, setWho] = useState<'class' | 'some'>('class'); const [regs, setRegs] = useState(''); const [ident, setIdent] = useState<Link['identity']>('either'); const [days, setDays] = useState(7); const [until, setUntil] = useState('');
+  const [examId, setExamId] = useState(preset ?? ''); const [who, setWho] = useState<'class' | 'some'>('class'); const [regs, setRegs] = useState(''); const [ident, setIdent] = useState<Link['identity']>('either'); const [days, setDays] = useState(7); const [until, setUntil] = useState('');
   const [usePin, setUsePin] = useState(false); const [pin, setPin] = useState(''); const [show, setShow] = useState<Show>({ marks: true, questions: true, feedback: true, marked: true, original: false });
   const load = useCallback(() => { authFetch('/api/shares').then(async (r) => { if (!r.ok) throw new Error(); setLinks(((await r.json()) as { shares: Link[] }).shares); }).catch(() => { setLinks([]); setErr('Links could not be loaded.'); }); }, []);
-  useEffect(() => { load(); authFetch('/api/exams').then(async (r) => { const j = await r.json(); const list = (j.exams ?? []) as Exam[]; setExams(list); setExamId((cur) => cur || new URLSearchParams(window.location.search).get('exam') || list[0]?.examId || ''); }).catch(() => {}); }, [load]);
+  useEffect(() => { load(); authFetch('/api/exams').then(async (r) => { const j = await r.json(); const list = (j.exams ?? []) as Exam[]; setExams(list); setExamId((cur) => cur || preset || list[0]?.examId || ''); }).catch(() => {}); }, [load]);
   const list = useMemo(() => regs.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean), [regs]);
   const make = async (e: React.FormEvent) => {
     e.preventDefault(); if (!examId) return; setBusy(true); setErr('');
@@ -56,9 +54,9 @@ export default function SharesPage({ user }: { user?: User | null }) {
   const toggle = (k: keyof Show) => setShow((s) => ({ ...s, [k]: !s[k] }));
   const Sw = ({ k, label, hint }: { k: keyof Show; label: string; hint?: string }) => <label className="sh-row"><span>{label}{hint && <small>{hint}</small>}</span><input type="checkbox" className="sh-sw" checked={show[k]} onChange={() => toggle(k)} /></label>;
   return (
-    <AppShell active="shares" user={user}>
+    <section aria-label="Share results">
       <style>{CSS}</style>
-      <div className="dz-top"><h1>Share</h1></div>
+      <div className="dz-top" style={{ marginTop: 18, marginBottom: 0 }}><h2 style={{ margin: 0, fontSize: 22, letterSpacing: '-.03em' }}>Share results</h2>{onClose && <span className="r"><button className="dz-btn ghost" onClick={onClose}>Close</button></span>}</div>
       <p style={{ color: 'var(--mute)', margin: '4px 0 0' }}>Give students a link. They say who they are and see only their own released result and marked paper.</p>
       {err && <div className="dz-card" role="alert" style={{ marginTop: 14 }}>{err}</div>}
       <div className="sh-grid">
@@ -97,6 +95,6 @@ export default function SharesPage({ user }: { user?: User | null }) {
           })}
         </section>
       </div>
-    </AppShell>
+    </section>
   );
 }

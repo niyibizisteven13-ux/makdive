@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { SharePanel } from './SharesPage';
 import AppShell, { Ic } from '../components/AppShell';
 import type { User } from '../auth/authService';
 import { authFetch } from '../utils/authFetch';
@@ -172,13 +173,14 @@ function StudentView({ reg, user }: { reg: string; user?: User | null }) {
 }
 
 function Search({ user }: { user?: User | null }) {
-  const [q, setQ] = useState(''); const [rows, setRows] = useState<Row[] | null>(null); const [exams, setExams] = useState<ExamRow[]>([]); const [err, setErr] = useState('');
+  const [q, setQ] = useState(''); const [rows, setRows] = useState<Row[] | null>(null); const [exams, setExams] = useState<ExamRow[]>([]); const [err, setErr] = useState(''); const [share, setShare] = useState<string | null>(null);
   useEffect(() => { const t = setTimeout(() => { authFetch(`/api/records/students?q=${encodeURIComponent(q)}`).then((r) => jsonOf<{ students: Row[] }>(r)).then((j) => setRows(j.students)).catch((e) => setErr(e.message)); }, 220); return () => clearTimeout(t); }, [q]);
   useEffect(() => { authFetch('/api/records/exams').then((r) => jsonOf<{ exams: ExamRow[] }>(r)).then((j) => setExams(j.exams)).catch(() => undefined); }, []);
   return (
     <AppShell active="records" user={user}>
       <style>{CSS}</style>
-      <div className="dz-top"><h1>Records</h1></div>
+      <div className="dz-top"><h1>Records</h1><span className="r"><button className="dz-btn ghost" onClick={() => setShare(share === null ? (exams[0]?.examId ?? '') : null)}>Share results</button></span></div>
+      {share !== null && <SharePanel key={share} examId={share || undefined} onClose={() => setShare(null)} />}
       <form className="rc-search" role="search" onSubmit={(e) => { e.preventDefault(); if (rows?.length === 1) window.location.href = `/records/${encodeURIComponent(rows[0].registrationNumber)}`; }}>
         <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Registration number or name" aria-label="Search students" autoFocus />
       </form>
@@ -201,6 +203,7 @@ function Search({ user }: { user?: User | null }) {
               <button className="dz-btn ghost" onClick={() => void save(`/api/records/exams/${encodeURIComponent(x.examId)}/class.pdf`, `${x.title}-class.pdf`)}>Class PDF</button>
               <button className="dz-btn ghost" onClick={() => void save(`/api/records/exams/${encodeURIComponent(x.examId)}/marks.xlsx`, `${x.title}-marks.xlsx`)}>Marks sheet</button>
               <button className="dz-btn ghost" onClick={() => void save(`/api/records/exams/${encodeURIComponent(x.examId)}/marks.csv`, `${x.title}-marks.csv`)}>CSV</button>
+              <button className="dz-btn ghost" onClick={() => { setShare(x.examId); window.scrollTo({ top: 0, behavior: 'smooth' }); document.querySelector('.dz')?.scrollTo({ top: 0, behavior: 'smooth' }); }}>Share</button>
               <FillList examId={x.examId} title={x.title} /></div>
           ))}
         </section>

@@ -13,7 +13,6 @@ const ArchivePage = lazyPage(() => import('./pages/ArchivePage'));
 const AccountPage = lazyPage(() => import('./pages/AccountPage'));
 const ProcessingPage = lazyPage(() => import('./pages/ProcessingPage'));
 const SharePage = lazyPage(() => import('./pages/SharePage'));
-const SharesPage = lazyPage(() => import('./pages/SharesPage'));
 
 type Status = 'loading' | 'anonymous' | 'authenticated';
 
@@ -44,7 +43,6 @@ function App() {
   else if (/^\/records(\/|$)/.test(path)) page = <RecordsPage user={user} />;
   else if (/^\/archive\/?$/.test(path)) page = <ArchivePage user={user} />;
   else if (/^\/account\/?$/.test(path)) page = <AccountPage user={user} />;
-  else if (/^\/shares\/?$/.test(path)) page = <SharesPage user={user} />;
   else if (/^\/exams\/[^/]+\/processing\/?$/.test(path)) page = <ProcessingPage user={user} />;
   else if (/^\/exams(\/|$)/.test(path)) page = <ExamReviewPage onBack={() => { window.location.href = '/dashboard'; }} />;
   else if (/^\/notebooks(\/|$)/.test(path)) page = <NotebooksPage onBack={() => { window.location.href = '/dashboard'; }} />;
