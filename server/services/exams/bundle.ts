@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 
 /** Packages the examination results into one ZIP with a manifest of content hashes. */
 
-export interface BundleFile { path: string; data: Buffer; kind: 'report' | 'workbook' | 'summary' | 'candidate_pdf' | 'candidate_report' }
+export interface BundleFile { path: string; data: Buffer; kind: 'report' | 'workbook' | 'summary' | 'candidate_pdf' | 'candidate_report' | 'candidate_report_pdf' }
 
 /** Safe file-name part from a candidate id: letters, digits, dot, dash and underscore only. */
 export function safeName(s: string): string {

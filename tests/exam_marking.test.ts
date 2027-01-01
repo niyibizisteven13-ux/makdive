@@ -524,10 +524,10 @@ test('end to end: batch marking, failures isolated, package contents match the p
   assert.equal(set.resultRevision, done.resultRevision);
   const zip = await JSZip.loadAsync((await fileStore.read(set.bundleFileId!, user)).data);
   const names = Object.keys(zip.files).filter((n) => !n.endsWith('/')).sort();
-  assert.deepEqual(names, ['examination-results/candidates/C001_marked.pdf', 'examination-results/candidates/C002_marked.pdf', 'examination-results/index.html', 'examination-results/manifest.json', 'examination-results/reports/C001_marking.json', 'examination-results/reports/C002_marking.json', 'examination-results/results.xlsx', 'examination-results/summary.json']);
+  assert.deepEqual(names, ['examination-results/candidates/C001_marked.pdf', 'examination-results/candidates/C001_report.pdf', 'examination-results/candidates/C002_marked.pdf', 'examination-results/candidates/C002_report.pdf', 'examination-results/index.html', 'examination-results/manifest.json', 'examination-results/reports/C001_marking.json', 'examination-results/reports/C002_marking.json', 'examination-results/results.xlsx', 'examination-results/summary.json']);
   const manifest = JSON.parse(await zip.file('examination-results/manifest.json')!.async('string'));
   assert.equal(manifest.resultRevision, done.resultRevision);
-  assert.equal(manifest.files.length, 7);
+  assert.equal(manifest.files.length, 9);
   const html = await zip.file('examination-results/index.html')!.async('string');
   assert.equal(validateExamReport(html, [root]).valid, true);
   assert.ok(!html.includes(root), 'no server paths in the artifact');
@@ -1152,7 +1152,7 @@ test('second marker: a low-confidence answer is marked again; agreement raises c
         const prompt = textOf(req);
         prompts.push(prompt);
         const ids = /Mark exactly these question ids: ([^\n.]+)/.exec(prompt)![1].split(',').map((x) => x.trim());
-        const second = /SECOND, independent examiner/.test(prompt);
+        const second = /INDEPENDENT VERIFIER/.test(prompt);
         const critIds = (q: string) => [...prompt.matchAll(new RegExp(`- (${q}-[\\w-]+) \\[(\\w+)\\]`, 'g'))].map((m) => m[1]);
         const out = { questions: ids.map((q) => {
           const cs = critIds(q);
@@ -1167,7 +1167,7 @@ test('second marker: a low-confidence answer is marked again; agreement raises c
       },
     };
     const res = await markCandidate(unsure, 'fake', { scheme, questionIds: ['Q1', 'Q2'], match, runId: `second-${secondQ1}`, schemeVersion: 1 });
-    return { res, seconds: prompts.filter((p) => /SECOND, independent/.test(p)) };
+    return { res, seconds: prompts.filter((p) => /INDEPENDENT VERIFIER/.test(p)) };
   };
   const agree = await run(3);
   assert.equal(agree.seconds.length, 1, 'one extra call for the unsure answers');
@@ -1198,7 +1198,7 @@ test('moderation sample: with a rate set, a CONFIDENT answer is marked again and
       async *stream(req) {
         const prompt = textOf(req); prompts.push(prompt);
         const ids = /Mark exactly these question ids: ([^\n.]+)/.exec(prompt)![1].split(',').map((x) => x.trim());
-        const second = /SECOND, independent examiner/.test(prompt);
+        const second = /INDEPENDENT VERIFIER/.test(prompt);
         const critIds = (q: string) => [...prompt.matchAll(new RegExp(`- (${q}-[\\w-]+) \\[(\\w+)\\]`, 'g'))].map((m) => m[1]);
         const out = { questions: ids.map((q) => {
           const cs = critIds(q);
@@ -1213,7 +1213,7 @@ test('moderation sample: with a rate set, a CONFIDENT answer is marked again and
       },
     };
     const res = await markCandidate(sure, 'fake', { scheme, questionIds: ['Q1', 'Q2'], match, runId: 'moderate-run', schemeVersion: 1 });
-    return { res, seconds: prompts.filter((p) => /SECOND, independent/.test(p)) };
+    return { res, seconds: prompts.filter((p) => /INDEPENDENT VERIFIER/.test(p)) };
   };
   assert.equal((await run()).seconds.length, 0, 'off by default: confident answers are not marked again');
   process.env.EXAM_MODERATION_RATE = '1';

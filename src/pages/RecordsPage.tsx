@@ -10,7 +10,7 @@ import { passkeysSupported, unlockResults } from '../utils/passkey';
  * to the paper marked in pen. Everything shown is what Makdive saved when the lecturer approved the marks.
  */
 type Row = { registrationNumber: string; name: string | null; exams: number; lastExam: string | null; lastPercent: number | null; lastGrade: string | null };
-type Entry = { entryId: string; examId: string; examTitle: string; course: string | null; examDate: string; uploadedAt: string; releasedAt: string; status: 'received' | 'marked'; approval: 'pending' | 'approved'; published: boolean; total: number; maxTotal: number; percent: number; grade: string; passed: boolean | null; passPercent: number; source: 'scan' | 'chat'; questions: Array<{ number: string; marks: number | null; maxMarks: number }>; hasOriginal: boolean; hasMarked: boolean };
+type Entry = { entryId: string; examId: string; examTitle: string; course: string | null; examDate: string; uploadedAt: string; releasedAt: string; status: 'received' | 'marked'; approval: 'pending' | 'approved'; published: boolean; total: number; maxTotal: number; percent: number; grade: string; passed: boolean | null; passPercent: number; source: 'scan' | 'chat'; questions: Array<{ number: string; marks: number | null; maxMarks: number }>; hasOriginal: boolean; hasMarked: boolean; hasReport?: boolean };
 type Student = { registrationNumber: string; name: string | null; average: number | null; entries: Entry[] };
 type ExamRow = { examId: string; title: string; course: string | null; date: string; students: number };
 
@@ -106,6 +106,7 @@ function EntryCard({ reg, e, onDelete, first }: { reg: string; e: Entry; onDelet
         <button className="dz-btn" onClick={() => setOpen((v) => !v)} aria-expanded={open}>{open ? 'Hide papers' : 'View papers'}</button>
         {e.hasOriginal && <button className="dz-btn ghost" onClick={() => void save(`${base}/original`, `${reg}-original`)}>Download original paper</button>}
         {e.hasMarked && <button className="dz-btn ghost" onClick={() => void save(`${base}/marked`, `${reg}-marked.pdf`)}>Download AI-marked paper</button>}
+        {e.hasReport && <button className="dz-btn ghost" onClick={() => void save(`${base}/report`, `${reg}-marking-report.pdf`)}>Download marking report</button>}
         <button className="dz-btn ghost" onClick={() => { if (window.confirm('Delete this exam from the record, with its papers? This cannot be undone.')) onDelete(); }}>Delete</button>
       </div>
       {open && (

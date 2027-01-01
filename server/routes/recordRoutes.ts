@@ -33,8 +33,8 @@ const send = (res: Response, f: { data: Buffer; mime: string; filename: string }
   const mime = /^(application\/pdf|image\/(png|jpeg|webp|heic))$/.test(f.mime) ? f.mime : 'application/octet-stream';
   res.set({ 'Content-Type': mime, 'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${f.filename.replace(/"/g, '')}"`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Length': String(f.data.length) }).send(f.data);
 };
-recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked)', run(async (req, res) => {
-  send(res, await records.paper(userIdOf(req), reg(req), String(req.params.entryId).slice(0, 120), req.params.which as 'original' | 'marked'), req.query.download === '1');
+recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked|report)', run(async (req, res) => {
+  send(res, await records.paper(userIdOf(req), reg(req), String(req.params.entryId).slice(0, 120), req.params.which as 'original' | 'marked' | 'report'), req.query.download === '1');
 }));
 recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked)/pages', run(async (req, res) => {
   res.set('Cache-Control', 'private, no-store'); res.json({ pages: await records.pageCountOf(userIdOf(req), reg(req), String(req.params.entryId).slice(0, 120), req.params.which as 'original' | 'marked') });

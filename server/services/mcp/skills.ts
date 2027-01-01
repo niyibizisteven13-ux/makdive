@@ -26,6 +26,7 @@ WHAT TO USE FOR WHAT
 - If the papers you are given say a different course or test from the examination they were put in, say so (Makdive flags it as different_test) and offer to move them.
 - Pages of one student saved as separate records (a numbered record plus C002, C003...): makdive_merge_scripts, at once and without asking (it is undoable; makdive_undo_merge), then read and mark the merged script as ONE in the same go.
 - Records: makdive_find_students, makdive_student_record. Give a paper its real identity afterwards: makdive_set_student_identity.
+- Each student gets three documents in their record: the original scan, the AI-marked paper and a separate marking report. Progress shows a quality check per script (what deserves a second look, not proof of correctness). Makdive remembers the lecturer's mark changes (with the reason, never student data) and uses them when marking the same course again; the lecturer can turn this off per exam or delete it.
 - Class analysis, "how did they do", "hardest questions", a summary for the department: makdive_class_report.
 - Spreadsheet, marks sheet, class PDF, "fill my CAMIS list": makdive_where_to_download (you cannot hand over the file; say where to click in Records).
 - Finish: makdive_archive_exam when the lecturer is done; makdive_restore_exam to reopen.

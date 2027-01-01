@@ -206,7 +206,7 @@ examsRouter.get('/:examId/preferences', async (req, res) => {
 
 examsRouter.put('/:examId/preferences', async (req, res) => {
   try {
-    const body = z.object({ credit: z.enum(['partial', 'strict']).optional(), corrections: z.boolean().optional(), feedback: z.enum(['brief', 'detailed']).optional(), instructions: z.string().max(2000).optional(), overnight: z.boolean().optional() }).strict().parse(req.body ?? {});
+    const body = z.object({ credit: z.enum(['partial', 'strict']).optional(), corrections: z.boolean().optional(), feedback: z.enum(['brief', 'detailed']).optional(), instructions: z.string().max(2000).optional(), overnight: z.boolean().optional(), learn: z.boolean().optional(), verification: z.enum(['standard', 'thorough']).optional() }).strict().parse(req.body ?? {});
     res.json({ preferences: await examService.setPreferences(userIdOf(req), req.params.examId, body), requestId: rid(req) });
   } catch (err) { fail(req, res, err); }
 });
@@ -412,6 +412,10 @@ examsRouter.get('/:examId/review/:submissionId', async (req, res) => {
     res.json({ ...(await examService.reviewCandidate(userIdOf(req), req.params.examId, req.params.submissionId)), requestId: rid(req) });
   } catch (err) { fail(req, res, err); }
 });
+
+/** Correction memory: how many of the lecturer's decisions are remembered, and deleting them all. Owner only. */
+examsRouter.get('/corrections/memory', async (req, res) => { try { res.set('Cache-Control', 'private, no-store').json(await examService.correctionMemory(userIdOf(req))); } catch (err) { fail(req, res, err); } });
+examsRouter.delete('/corrections/memory', async (req, res) => { try { res.json(await examService.forgetCorrections(userIdOf(req))); } catch (err) { fail(req, res, err); } });
 
 /** "Mark all students": one call runs the whole workflow in the background; the report is what the progress screen shows. Safe to call again. */
 examsRouter.post('/:examId/mark-all', async (req, res) => {

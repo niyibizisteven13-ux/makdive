@@ -52,7 +52,7 @@ const adapter: ProviderAdapter = { name: 'stand-in', async *stream(req) {
 const target = { adapter, model: 'stand-in', fallbackModel: null };
 const documents = createDocumentService({ fileStore, queue, store: new OwnedRecordStore<DocumentRecord>(path.join(root, 'docs')), pageStore: new OwnedRecordStore<PageReadingRecord>(path.join(root, 'pages')), vision: () => target, agent: () => target });
 const examStore = new OwnedRecordStore<ExamRecord>(path.join(root, 'exams'));
-const exams = createExamService({ fileStore, queue, store: examStore, documents, agent: () => ({ ...target, supportsVision: true }), visionAvailable: () => true, candidateConcurrency: 1, retryDelayMs: 10, forbiddenStrings: [root] });
+const exams = createExamService({ fileStore, queue, store: examStore, documents, agent: () => ({ ...target, supportsVision: true }), visionAvailable: () => true, candidateConcurrency: 1, corrections: new OwnedRecordStore<any>(path.join(root, 'corrections')), retryDelayMs: 10, forbiddenStrings: [root] });
 import { createRecords, type StudentRecord } from '../server/services/records/service.js';
 import { currentSummaries } from '../server/services/exams/results.js';
 import { isReleased } from '../server/services/exams/service.js';
@@ -177,4 +177,102 @@ test('the test name on the paper is read and used: an untitled exam is named, a 
   const own = await exams.createExam(U, { title: 'MTH1010 Calculus Test', course: 'MTH1010' }); await exams.setSchemeJson(U, own.id, SCHEME as any, { confirm: true });
   await exams.addSubmissions(U, own.id, [{ name: 'b.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'b.jpg', candidateId: REG }]); await exams.markAll(U, own.id); const rep = await waitReport(own.id); const e2 = await exams.load(U, own.id);
   assert.equal(e2.title, 'MTH1010 Calculus Test'); assert.equal(e2.course, 'MTH1010'); const d = rep.exceptions.find((x: any) => x.type === 'different_test'); assert.ok(d, JSON.stringify(rep.exceptions)); assert.match(d.detail, /says ECO2131.*MTH1010/);
+});
+
+// ── quality score, student report, correction memory ─────────────────────────────────────────────────────────────────────────────────────────────
+import { qualityOf } from '../server/services/exams/quality.js';
+import { buildStudentReport } from '../server/services/exams/studentReport.js';
+import { correctionLines } from '../server/services/exams/corrections.js';
+import { PDFParse } from 'pdf-parse';
+const pdfText = async (b: Buffer) => { const p = new PDFParse({ data: new Uint8Array(b) }); try { return (await p.getText()).text; } finally { await p.destroy().catch(() => undefined); } };
+const qr = (n: string, max: number, awarded: number, extra: any = {}) => ({ questionId: `Q${n}`, number: n, maxMarks: max, override: null, confirmed: null, mappedElementIds: ['e1'], mappingFlags: [], history: [], ai: { awardedMarks: awarded, criterionResults: [{ criterionId: `Q${n}-A`, awardedMarks: awarded, maxMarks: max, reason: 'As the scheme says' }], feedback: 'Clear working and a correct answer.', lostMarks: awarded < max ? 'The final step was missing.' : '', answerFound: true, evidenceElementIds: ['e1'], evidenceQuotes: [], reviewFlags: [], confidence: { level: 'high', score: 0.9, basis: [] }, model: 'm', at: 'x', runId: 'r', schemeVersion: 1, ...(extra.ai ?? {}) }, ...extra.q });
+const schemeOf = (n: number) => ({ title: 'T', totalMarks: n * 2, allowHalfMarks: false, questions: Array.from({ length: n }, (_, i) => ({ id: `Q${i + 1}`, number: String(i + 1), text: `Differentiate f(x) = x^${i + 2} and explain the rule used.`, maxMarks: 2, criteria: [{ id: `Q${i + 1}-A`, description: 'Correct derivative', marks: 2, kind: 'answer' }] })) }) as any;
+const pageOf = (n: number, extra: any = {}) => ({ submissionId: 's', n, fp: String(n), ink: 0.1, blank: false, read: true, elements: 20, unclear: 0, warnings: [], ...extra });
+
+test('quality score: six separate measures with reasons; never described as proof', () => {
+  const sub = { pages: 2, fromChat: false } as any; const good = { candidateId: 'R', questions: [qr('1', 2, 2), qr('2', 2, 2)] } as any;
+  const a = qualityOf({ sub, result: good, scheme: schemeOf(2), ledger: [pageOf(1), pageOf(2)] as any, markedPaper: true });
+  assert.equal(a.measures.length, 6); assert.deepEqual(a.measures.map((m) => m.key), ['recognition', 'marking', 'scheme', 'annotation', 'feedback', 'presentation']); assert.equal(a.overall, 'good'); assert.match(a.note, /do not prove the marks are correct/);
+  const bad = { candidateId: 'R', questions: [qr('1', 2, 2, { ai: { confidence: { level: 'low', score: 0.3, basis: [] }, reviewFlags: [{ code: 'uncertain_reading', severity: 'high', detail: 'x' }], feedback: '' }, q: { mappedElementIds: [] } }), { ...qr('2', 2, 0), ai: null }] } as any;
+  const b = qualityOf({ sub, result: bad, scheme: schemeOf(2), ledger: [pageOf(1, { unclear: 8 }), pageOf(2, { read: false, warnings: ['blurred'] })] as any, markedPaper: false }); const by = Object.fromEntries(b.measures.map((m) => [m.key, m]));
+  assert.ok(['check', 'review'].includes(b.overall)); assert.ok(by.recognition.score < 70 && by.recognition.reasons.length >= 2); assert.ok(by.marking.score < 60); assert.ok(by.scheme.reasons.some((r: string) => /Question 2 has no mark/.test(r))); assert.ok(by.annotation.reasons.some((r: string) => /summary page/.test(r)));
+  assert.ok(by.feedback.reasons.length >= 1); assert.ok(by.presentation.reasons.some((r: string) => /not been drawn/.test(r))); assert.equal(by.presentation.score, 40);
+  const over = qualityOf({ sub, result: { candidateId: 'R', questions: [qr('1', 2, 5), qr('2', 2, 2)] } as any, scheme: schemeOf(2), ledger: [pageOf(1), pageOf(2)] as any, markedPaper: true }); assert.ok(over.measures.find((m) => m.key === 'scheme')!.reasons.some((r: string) => /outside 0 to 2|above/.test(r)));
+  const chat = qualityOf({ sub: { pages: 0, fromChat: true } as any, result: good, scheme: schemeOf(2), ledger: [], markedPaper: true }); assert.ok(chat.measures[0].reasons[0].includes('chat'));
+});
+
+test('student marking report: a real PDF with the marks, where they were won and lost, the feedback and what to revise; status is honest', async () => {
+  const result = { candidateId: REG, questions: [qr('1', 2, 2), qr('2', 2, 1), { ...qr('3', 2, 0), override: { marks: 1, reason: 'Accepted the alternative method', by: 'u', at: 'x', rubricConflict: null } }] } as any;
+  const summary = { total: 4, maxTotal: 6, percent: 66.7, passed: true } as any; const base = { examTitle: 'ECO2131 Test 1', course: 'ECO2131', candidateId: REG, candidateName: 'Test Student', idLabel: 'Registration number', generatedAt: '2027-01-01T10:00:00Z', result, scheme: schemeOf(3), summary, grade: 'B', passPercent: 50 };
+  const pdf = await buildStudentReport({ ...base, status: 'proposal' }); const doc = await PDFDocument.load(pdf); assert.ok(doc.getPageCount() >= 1); const t = await pdfText(pdf);
+  for (const want of ['Marking report', 'ECO2131 Test 1', REG, 'Test Student', '4 / 6', 'Grade B', 'AI-proposed marks: not yet confirmed', 'Question 1', 'Question 2', 'Question 3', 'Where marks were earned', 'Where marks were lost', 'The final step was missing', 'Examiner feedback', 'Clear working and a correct answer', 'To improve', 'Revise: Correct derivative', 'Changed by the lecturer', 'Full marks.', 'Differentiate f(x)']) assert.ok(t.includes(want), `the report says "${want}"`);
+  assert.ok((await pdfText(await buildStudentReport({ ...base, status: 'released' }))).includes('Final result: released by the lecturer'));
+  assert.ok((await pdfText(await buildStudentReport({ ...base, status: 'approved' }))).includes('Confirmed by the lecturer; not yet released'));
+  // nothing is invented: a lost mark with no recorded reason says so
+  const bare = { ...result, questions: [{ ...qr('1', 2, 1, { ai: { lostMarks: '', criterionResults: [], feedback: '' } }) }] } as any; assert.ok((await pdfText(await buildStudentReport({ ...base, result: bare, scheme: schemeOf(1), summary: { ...summary, total: 1, maxTotal: 2 }, status: 'proposal' }))).includes('No reason was recorded'));
+  // long reports flow onto more pages, and unusual characters do not break it
+  const many = { candidateId: REG, questions: Array.from({ length: 14 }, (_, i) => qr(String(i + 1), 2, 1, { ai: { feedback: `Feedback with accents \u00e9\u00e8 and symbols \u2264 \u03b1 for question ${i + 1}. `.repeat(3) } })) } as any;
+  const long = await PDFDocument.load(await buildStudentReport({ ...base, result: many, scheme: schemeOf(14), summary: { ...summary, total: 14, maxTotal: 28 }, status: 'proposal' })); assert.ok(long.getPageCount() >= 3, `${long.getPageCount()} pages`);
+});
+
+test('every student gets a marking report beside the marked paper, saved in the record; the quality score is on the progress data', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = firstPageLines([]); reader.printedFor = (k: number) => `${k} / 3`;
+  const examId = await upload('report', [REG, null, null]); await exams.markAll(U, examId); await waitReport(examId);
+  await exams.requestExport(U, examId); const end = Date.now() + 90000; let art: any; while (Date.now() < end) { art = (await examStore.get(examId, U)).artifacts.find((a: any) => a.status === 'ready'); if (art?.candidateReports && Object.keys(art.candidateReports).length) break; await new Promise((x) => setTimeout(x, 400)); }
+  assert.ok(art?.candidateReports && Object.keys(art.candidateReports).length === 1, JSON.stringify(art?.problems)); const sid = Object.keys(art.candidateReports)[0]; const rep = (await fileStore.read(art.candidateReports[sid], U)).data; const text = await pdfText(rep);
+  assert.ok(text.includes(REG) && text.includes('8 / 8') && text.includes('AI-proposed marks: not yet confirmed')); assert.ok(art.candidatePdfs[sid], 'and the marked paper is there too');
+  await records.syncExam(U, examId); const r = await records.student(U, REG); assert.equal(r.entries[0].hasReport, true); assert.equal(r.entries[0].hasMarked, true); assert.equal(r.entries[0].hasOriginal, true, 'original, marked paper and report are all in the record');
+  const file = await records.paper(U, REG, r.entries[0].entryId, 'report'); assert.equal(file.mime, 'application/pdf'); assert.match(file.filename, /report/); assert.ok((await pdfText(file.data)).includes('Marking report'));
+  // unchanged marks reuse the same report; a change builds a new one
+  const before = art.candidateReports[sid]; await exams.requestExport(U, examId); assert.equal((await examStore.get(examId, U)).artifacts.find((a: any) => a.status === 'ready').candidateReports[sid], before, 'nothing changed, nothing rebuilt');
+  const p = await exams.processing(U, examId); const q = p.scripts[0].quality; assert.ok(q && q.measures.length === 6); assert.equal(q.measures.find((m: any) => m.key === 'presentation').score, 100, 'the marked paper exists'); assert.ok(['good', 'check', 'review'].includes(q.overall));
+  const wf = await exams.workflowReport(U, examId); assert.ok(wf.students[0].quality && typeof wf.students[0].quality.lowest === 'number');
+});
+
+test('correction memory: the lecturer\u2019s changes guide later marking of the same course, without any student data, and can be switched off and deleted', { timeout: 180_000 }, async () => {
+  const mkExam = async (title: string, course: string) => { const e = await exams.createExam(U, { title, course }); await exams.setSchemeJson(U, e.id, SCHEME as any, { confirm: true }); return e.id as string; };
+  const lines = correctionLines([{ id: 'a', ownerId: U, createdAt: '2027-01-02', updatedAt: '', expiresAt: '', examId: 'x', course: 'ECO2131', question: '2', questionText: 'Find the derivative', maxMarks: 4, before: 2, after: 3, reason: 'accepted the chain-rule route' }, { id: 'b', ownerId: U, createdAt: '2027-01-01', updatedAt: '', expiresAt: '', examId: 'x', course: 'ECO2131', question: '2', questionText: 'Find the derivative', maxMarks: 4, before: 1, after: 3, reason: 'older, same direction' }, { id: 'c', ownerId: U, createdAt: '2027-01-03', updatedAt: '', expiresAt: '', examId: 'z', course: 'MTH1010', question: '1', questionText: 'other course', maxMarks: 2, before: 0, after: 2, reason: 'x' }] as any, { id: 'new', course: 'ECO2131', title: 'ECO2131 Test 2' });
+  assert.equal(lines.length, 1, 'one line per question and direction; other courses never appear'); assert.match(lines[0], /an earlier exam of this course/); assert.match(lines[0], /the AI gave 2, the lecturer decided 3, because: accepted the chain-rule route/);
+  // capture: changing a mark in one exam is remembered
+  resetReader(); reader.qLines = firstPageLines([]); reader.printedFor = () => null;
+  const first = await mkExam('ECO2131 Test 1', 'ECO2131'); await exams.addSubmissions(U, first, [{ name: 'a.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'a.jpg', candidateId: REG, candidateName: 'Test Student' }]); await exams.markAll(U, first); await waitReport(first);
+  const none = await exams.correctionMemory(U); const o = await exams.overrideMark(U, first, { submission: REG, question: '1' }, { marks: 1, reason: 'Only full method earns the second mark' }); assert.equal(o.before, 2); assert.equal((await exams.correctionMemory(U)).remembered, none.remembered + 1);
+  await exams.overrideMark(U, first, { submission: REG, question: '2' }, { marks: 2, reason: 'no change in the mark' }); assert.equal((await exams.correctionMemory(U)).remembered, none.remembered + 1, 'an unchanged mark is not a correction');
+  // use: a later exam of the same course is marked with the lesson in the prompt, and the prompt holds no student data
+  reader.prompts = []; const second = await mkExam('ECO2131 Test 2', 'ECO2131'); await exams.addSubmissions(U, second, [{ name: 'b.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'b.jpg', candidateId: '2200000077', candidateName: 'Someone Else' }]); await exams.markAll(U, second); await waitReport(second);
+  const prompt = reader.prompts.join('\n'); assert.match(prompt, /THIS LECTURER'S EARLIER DECISIONS/); assert.match(prompt, /the AI gave 2, the lecturer decided 1, because: Only full method earns the second mark/); assert.ok(!prompt.includes(REG) || !/decided 1[^\n]*2200000001/.test(prompt)); assert.ok(!/Test Student/.test(prompt.split("EARLIER DECISIONS")[1] ?? ''), 'no student names in the lesson');
+  // a different course does not get it
+  reader.prompts = []; const other = await mkExam('MTH1010 Calculus', 'MTH1010'); await exams.addSubmissions(U, other, [{ name: 'c.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'c.jpg', candidateId: '2200000088' }]); await exams.markAll(U, other); await waitReport(other); assert.ok(!reader.prompts.join('\n').includes("EARLIER DECISIONS"), 'another course learns nothing from it');
+  // off per exam, and delete all
+  const off = await mkExam('ECO2131 Test 3', 'ECO2131'); await exams.setPreferences(U, off, { learn: false }); await exams.addSubmissions(U, off, [{ name: 'd.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'd.jpg', candidateId: '2200000099' }]); await exams.markAll(U, off); await waitReport(off);
+  const before = (await exams.correctionMemory(U)).remembered; await exams.overrideMark(U, off, { submission: '2200000099', question: '1' }, { marks: 0, reason: 'learning is off for this exam' }); assert.equal((await exams.correctionMemory(U)).remembered, before, 'nothing is remembered when it is off');
+  const del = await exams.forgetCorrections(U); assert.ok(del.deleted >= 1); assert.equal((await exams.correctionMemory(U)).remembered, 0); assert.equal((await exams.correctionMemory('someone-else')).remembered, 0);
+});
+
+import { secondOpinionCandidates, INDEPENDENT_VERIFIER_INSTRUCTION, verificationSettings } from '../server/services/exams/marking.js';
+
+test('independent verification: the second marker solves first and finds the first wrong step; thorough widens the net; standard stays light', () => {
+  assert.match(INDEPENDENT_VERIFIER_INSTRUCTION, /INDEPENDENT VERIFIER/); assert.match(INDEPENDENT_VERIFIER_INSTRUCTION, /BEFORE reading how the student answered, work out the correct answer/); assert.match(INDEPENDENT_VERIFIER_INSTRUCTION, /FIRST step that goes wrong/); assert.match(INDEPENDENT_VERIFIER_INSTRUCTION, /charged once/);
+  assert.ok(!/SECOND, independent examiner/.test(INDEPENDENT_VERIFIER_INSTRUCTION), 'not the first marker\u2019s instruction repeated');
+  const qs = Array.from({ length: 6 }, (_, i) => ({ id: `Q${i + 1}`, number: String(i + 1), maxMarks: 2 })) as any; const marks = Object.fromEntries(qs.map((q: any) => [q.id, { awardedMarks: 1, answerFound: true, reviewFlags: [], confidence: { level: 'medium', score: 0.8, basis: [] } }])) as any;
+  assert.equal(secondOpinionCandidates(qs, marks).length, 0, 'standard: a fairly confident mark is not re-marked'); assert.equal(secondOpinionCandidates(qs, marks, verificationSettings('thorough')).length, 6, 'thorough: every question below 92% confidence is verified');
+  assert.equal(secondOpinionCandidates(qs, { ...marks, Q1: { ...marks.Q1, confidence: { level: 'low', score: 0.3, basis: [] } } }).length, 1, 'standard: the unsure one is verified'); assert.deepEqual(verificationSettings('standard'), {});
+  const unreadable = { ...marks, Q1: { ...marks.Q1, confidence: { level: 'low', score: 0.2, basis: [] }, reviewFlags: [{ code: 'unreadable_handwriting', severity: 'high', detail: 'x' }] } } as any; assert.ok(!secondOpinionCandidates(qs, unreadable, verificationSettings('thorough')).some((q: any) => q.id === 'Q1'), 'unreadable writing goes to the lecturer, not to a second guess');
+});
+
+test('a thorough exam is verified by the independent marker; a standard exam is not, and nothing else changes', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = firstPageLines([]);
+  const mk = async (title: string, verification?: 'standard' | 'thorough') => { const e = await exams.createExam(U, { title }); await exams.setSchemeJson(U, e.id, SCHEME as any, { confirm: true }); if (verification) await exams.setPreferences(U, e.id, { verification }); await exams.addSubmissions(U, e.id, [{ name: 'a.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'a.jpg', candidateId: REG }]); return e.id as string; };
+  reader.prompts = []; const std = await mk('standard exam'); await exams.markAll(U, std); await waitReport(std); assert.ok(!reader.prompts.join('\n').includes('INDEPENDENT VERIFIER'), 'no second pass when the marker is confident');
+  reader.prompts = []; const thorough = await mk('thorough exam', 'thorough'); await exams.markAll(U, thorough); const rep = await waitReport(thorough);
+  assert.ok(reader.prompts.join('\n').includes('INDEPENDENT VERIFIER'), 'the independent verifier was used'); const e = await exams.load(U, thorough); const q = (Object.values(e.results)[0] as any).questions; assert.ok(q.some((x: any) => x.ai.secondOpinion), 'the second marking is recorded beside the first'); assert.ok(q.every((x: any) => !x.ai.secondOpinion || x.ai.secondOpinion.agreed), 'the stand-in agrees, so nothing is flagged'); assert.equal(rep.students[0].total, 8);
+  assert.equal((await exams.setPreferences(U, thorough, { verification: 'standard' })).verification, 'standard');
+});
+
+test('lecturer agreement: how many of the decided marks were kept and how many changed, and only what was decided', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = firstPageLines([]);
+  const e = await exams.createExam(U, { title: 'agreement' }); await exams.setSchemeJson(U, e.id, SCHEME as any, { confirm: true }); await exams.addSubmissions(U, e.id, [{ name: 'a.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'a.jpg', candidateId: REG }]); await exams.markAll(U, e.id); let rep = await waitReport(e.id);
+  assert.equal(rep.agreement, null, 'nothing decided yet, nothing claimed');
+  await exams.overrideMark(U, e.id, { submission: REG, question: '1' }, { marks: 1, reason: 'missing unit' }); await exams.confirmResults(U, e.id, { submission: REG, question: '2' }); await exams.confirmResults(U, e.id, { submission: REG, question: '3' });
+  rep = await exams.workflowReport(U, e.id); assert.deepEqual({ d: rep.agreement.decided, k: rep.agreement.kept, c: rep.agreement.changed, p: rep.agreement.keptPercent, m: rep.agreement.meanChange }, { d: 3, k: 2, c: 1, p: 67, m: 1 }); assert.match(rep.agreement.note, /not proof/);
 });

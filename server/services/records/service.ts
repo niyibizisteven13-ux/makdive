@@ -35,7 +35,7 @@ export interface RecordEntry {
   source: 'scan' | 'chat';
   /** The result version this entry was saved from (changes when a mark changes and is released again). */
   stamp: string;
-  files: { originalId?: string; originalFileId?: string; originalName?: string; originalMime?: string; markedId?: string; markedStamp?: string };
+  files: { originalId?: string; originalFileId?: string; originalName?: string; originalMime?: string; markedId?: string; markedStamp?: string; reportId?: string; reportStamp?: string };
 }
 export interface StudentRecord extends OwnedRecord { registrationNumber: string; name?: string | null; entries: RecordEntry[] }
 
@@ -145,6 +145,12 @@ export function createRecords(deps: RecordsDeps) {
             Object.assign(files, { markedId: meta.id, markedStamp });
           } catch { /* the export may not be ready yet: a later sync adds it */ }
         }
+        // The student's marking report, filed beside the marked paper; replaced only by a newer one, dropped if the marks were taken off.
+        const reportId = set?.candidateReports?.[sub.id]; const reportStamp = set?.candidateReportStamps?.[sub.id];
+        if (!res && files.reportId) { await dropFile(userId, files.reportId); delete files.reportId; delete files.reportStamp; }
+        else if (reportId && reportStamp && files.reportStamp !== reportStamp) {
+          try { const f = await deps.readExamFile(userId, reportId); const meta = await putFile(userId, `${reg}-report.pdf`, 'application/pdf', f.data); await dropFile(userId, files.reportId); Object.assign(files, { reportId: meta.id, reportStamp }); } catch { /* a later sync adds it */ }
+        }
         if (files.markedId) withMarked++;
 
         const marked = !!res && !!s;
@@ -196,7 +202,7 @@ export function createRecords(deps: RecordsDeps) {
   async function student(userId: string, reg: string) {
     const r = await getRecord(userId, reg);
     if (!r) throw new RecordsError('NOT_FOUND', 'No record for this registration number.', 404);
-    const entries = r.entries.map(({ files, ...e }) => ({ ...e, hasOriginal: !!files.originalId, hasMarked: !!files.markedId, markedStamp: files.markedStamp ?? null, originalMime: files.originalMime ?? null }));
+    const entries = r.entries.map(({ files, ...e }) => ({ ...e, hasOriginal: !!files.originalId, hasMarked: !!files.markedId, hasReport: !!files.reportId, markedStamp: files.markedStamp ?? null, originalMime: files.originalMime ?? null }));
     const avg = entries.length ? Math.round((entries.reduce((a, e) => a + e.percent, 0) / entries.length) * 10) / 10 : null;
     return { registrationNumber: r.registrationNumber, name: r.name ?? null, average: avg, entries };
   }
@@ -218,11 +224,11 @@ export function createRecords(deps: RecordsDeps) {
   }
 
   /** The stored paper (original or marked) of one entry, for viewing or download. */
-  async function paper(userId: string, reg: string, entryId: string, which: 'original' | 'marked') {
+  async function paper(userId: string, reg: string, entryId: string, which: 'original' | 'marked' | 'report') {
     const r = await getRecord(userId, reg);
     const e = r?.entries.find((x) => x.entryId === entryId);
-    const id = which === 'original' ? e?.files.originalId : e?.files.markedId;
-    if (!r || !e || !id) throw new RecordsError('NOT_FOUND', which === 'original' ? 'The original paper was not stored (marked in a chat from photos).' : 'The marked paper is not ready yet.', 404);
+    const id = which === 'original' ? e?.files.originalId : which === 'report' ? e?.files.reportId : e?.files.markedId;
+    if (!r || !e || !id) throw new RecordsError('NOT_FOUND', which === 'original' ? 'The original paper was not stored (marked in a chat from photos).' : which === 'report' ? 'The marking report is not ready yet.' : 'The marked paper is not ready yet.', 404);
     const f = await deps.files.read(id, userId).catch(() => null);
     if (!f) throw new RecordsError('NOT_FOUND', 'This file is no longer available.', 404);
     const safe = `${r.registrationNumber}-${e.examTitle}-${which}`.replace(/[^\w.\-]+/g, '_').slice(0, 100);

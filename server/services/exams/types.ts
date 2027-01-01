@@ -257,6 +257,9 @@ export interface ArtifactSet {
   candidatePdfs: Record<string, string>;
   /** Result timestamp each candidate PDF was drawn from, so unchanged PDFs are reused. */
   candidatePdfStamps: Record<string, string>;
+  /** Each student's separate marking report (PDF), and the result stamp it was built from. */
+  candidateReports?: Record<string, string>;
+  candidateReportStamps?: Record<string, string>;
   problems: string[];
   bundleBytes?: number;
   /** Candidate PDFs that were reopened, rendered and matched to the stored marks before release. */
@@ -300,6 +303,10 @@ export interface MarkingPreferences {
   corrections: boolean;
   /** Feedback length in the report and on the summary page. */
   feedback: 'brief' | 'detailed';
+  /** Learn from the lecturer's mark changes (correction memory). On unless set to false. */
+  learn?: boolean;
+  /** standard: a second, independent marking of the questions the first marking was unsure about. thorough: a wider net, for important examinations. */
+  verification?: 'standard' | 'thorough';
   /** The teacher's own marking instructions ("accept g = 9.8 or 10"); followed unless they contradict the scheme. */
   instructions?: string;
   /** Mark overnight as half-price batches (results within 24 h) instead of now. */

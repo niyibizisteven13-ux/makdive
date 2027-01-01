@@ -25,6 +25,7 @@ import logger from './utils/logger.js';
 import { createAutoPipeline } from './services/autoPipeline.js';
 import { createAccount, type AccountRecord } from './services/account.js';
 import { createShares, type ShareRecord } from './services/shares.js';
+import type { CorrectionRecord } from './services/exams/corrections.js';
 import { createPaperView } from './services/paperView.js';
 import { currentSummaries } from './services/exams/results.js';
 
@@ -50,7 +51,9 @@ export const documentService = createDocumentService({
 const EXAM_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const examStore = new OwnedRecordStore<ExamRecord>(process.env.EXAMS_DIR ?? './data/exams', EXAM_RETENTION_MS);
 
+export const correctionStore = new OwnedRecordStore<CorrectionRecord>(process.env.CORRECTIONS_DIR ?? './data/corrections', 2 * 365 * 24 * 60 * 60 * 1000);
 export const examService = createExamService({
+  corrections: correctionStore,
   beforeArchive: (u, e) => records.syncExam(u, e), fileStore, queue: fileJobQueue, store: examStore, documents: documentService, forbiddenStrings,
   agent: () => ({ ...markingTarget(), supportsVision: userChatAvailable() }),
   visionAvailable: () => visionTarget() !== null,

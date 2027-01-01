@@ -236,7 +236,7 @@ export interface MarkCandidateInput {
   /** Called only after the question proposal has passed deterministic validation. */
   onQuestion?: (questionId: string, mark: AiQuestionMark) => Promise<void>;
   /** The teacher's marking preferences for this exam. */
-  preferences?: { credit: 'partial' | 'strict'; feedback: 'brief' | 'detailed'; instructions?: string };
+  preferences?: { credit: 'partial' | 'strict'; feedback: 'brief' | 'detailed'; instructions?: string; learned?: string[]; verification?: 'standard' | 'thorough' };
 }
 
 /** Teacher preferences as instructions; they never override the scheme's own rules. */
@@ -252,6 +252,7 @@ export function preferenceLines(p?: MarkCandidateInput['preferences']): string {
     p.instructions?.trim()
       ? `TEACHER'S MARKING INSTRUCTIONS for this examination (apply them to every answer; where they accept an alternative answer, unit or method, award the marks as if the scheme listed it):\n<<<\n${p.instructions.trim().slice(0, 2000)}\n>>>`
       : '',
+    p.learned?.length ? `THIS LECTURER'S EARLIER DECISIONS (they changed the AI's marks like this before; use the same judgement on similar answers, but never against the official scheme, and never invent credit):\n${p.learned.map((l) => `- ${l}`).join('\n')}` : '',
     'These preferences never override the official marking scheme: where the scheme is explicit, follow the scheme, except where the teacher\'s instructions above explicitly accept something more.',
   ].filter(Boolean).join('\n');
 }
@@ -329,13 +330,13 @@ export async function markCandidate(adapter: ProviderAdapter, model: string, inp
   // Second marker: answers marked with low confidence are marked again, independently, in one call. Agreement
   // raises confidence; a different mark is flagged for the teacher with both marks. The first mark stands.
   const pendingQs = qs.filter((q) => pending.includes(q));
-  const lowConfidence = secondOpinionCandidates(pendingQs, marks);
+  const lowConfidence = secondOpinionCandidates(pendingQs, marks, verificationSettings(input.preferences?.verification));
   // Moderation sample: a few answers the marker is SURE about are also marked again, so confident mistakes get caught (off by default).
   const unsure = [...lowConfidence, ...moderationSample(pendingQs.filter((q) => !lowConfidence.includes(q)), marks, input.runId ?? '')];
   const secondUsage = { input: 0, output: 0 };
   if (unsure.length && !input.signal?.aborted) {
     const before = { ...usage };
-    const out = await callMarker(unsure, 'You are the SECOND, independent examiner for these answers. Mark them from the scheme and the script only, as carefully as you can.');
+    const out = await callMarker(unsure, INDEPENDENT_VERIFIER_INSTRUCTION);
     for (const q of unsure) {
       const second = out.find((x) => x.questionId === q.id);
       if (!second) continue;
@@ -374,9 +375,9 @@ export function moderationSample(qs: SchemeQuestion[], marks: Record<string, AiQ
 }
 
 /** Low-confidence answers worth a second marking (at most EXAM_SECOND_OPINION_MAX per script, default 2). */
-export function secondOpinionCandidates(qs: SchemeQuestion[], marks: Record<string, AiQuestionMark>): SchemeQuestion[] {
-  const below = Number(process.env.EXAM_SECOND_OPINION_BELOW ?? 0.6);
-  const max = Number(process.env.EXAM_SECOND_OPINION_MAX ?? 2);
+export function secondOpinionCandidates(qs: SchemeQuestion[], marks: Record<string, AiQuestionMark>, opts: { below?: number; max?: number } = {}): SchemeQuestion[] {
+  const below = opts.below ?? Number(process.env.EXAM_SECOND_OPINION_BELOW ?? 0.6);
+  const max = opts.max ?? Number(process.env.EXAM_SECOND_OPINION_MAX ?? 2);
   if (!(below > 0) || !(max > 0)) return [];
   return qs.filter((q) => {
     const m = marks[q.id];
@@ -386,6 +387,16 @@ export function secondOpinionCandidates(qs: SchemeQuestion[], marks: Record<stri
     return (m.confidence?.score ?? 1) < below;
   }).slice(0, max);
 }
+
+/**
+ * The second marker does not repeat the first one's job. It solves each question itself first, then finds the first step where the student's working goes wrong,
+ * and marks only what the student's own writing shows. Its marks are compared with the first marker's; a difference is flagged for the lecturer with both marks.
+ */
+export const INDEPENDENT_VERIFIER_INSTRUCTION = `You are an INDEPENDENT VERIFIER, not the first examiner. You have not seen any earlier marking and must not try to guess it.
+For each question below: (1) BEFORE reading how the student answered, work out the correct answer and the expected steps yourself from the question and the scheme; (2) then follow the student's working step by step against yours and find the FIRST step that goes wrong, saying whether it is an arithmetic slip or a misunderstanding of the method; (3) award marks only for what the student's own writing shows: a correct final answer with no supporting working earns only what the scheme gives for an answer alone, reasoning that is not written earns nothing, and an error carried forward is charged once (later steps that are right for the wrong value keep their method marks, unless the scheme says otherwise); (4) accept a different correct method or an equivalent form of the answer. Mark it as carefully as you can and explain each award and deduction.`;
+
+/** How many questions get a second marking, and how unsure the first marking must be: standard is a safety net, thorough is for important examinations. */
+export const verificationSettings = (v?: 'standard' | 'thorough') => (v === 'thorough' ? { below: 0.92, max: 10 } : {});
 
 /** Combines the first mark with a second, independent one. */
 export function withSecondOpinion(first: AiQuestionMark, second: AiQuestionMark, maxMarks: number): AiQuestionMark {

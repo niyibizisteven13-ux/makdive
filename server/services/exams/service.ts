@@ -30,6 +30,10 @@ import { buildWorkbook } from './workbook.js';
 import { identityFromPaper, isPlaceholderId, sameName, resolveIdentity, testFromPaper, isGenericTitle, courseCodeOf } from './identity.js';
 import { buildMergedPdf, planMerge, type PageRef } from './merge.js';
 import { proposeGroups, stagesOf, labelsIn, continuityOk, AI_GROUP_SYSTEM, AI_GROUP_SCHEMA, type WorkflowException, type ScriptDigest } from './workflow.js';
+import { correctionLines, type CorrectionRecord } from './corrections.js';
+import { buildStudentReport } from './studentReport.js';
+import { qualityOf } from './quality.js';
+import { gradeFor } from '../records/service.js';
 import { generateStructured } from '../ai/llm/structuredJson.js';
 
 /**
@@ -60,6 +64,8 @@ export interface ExamDeps {
   documents: DocumentService;
   /** Text model for scheme extraction and marking. */
   agent: (userId: string) => ExamAiTarget | Promise<ExamAiTarget>;
+  /** Where lecturers' mark changes are remembered (correction memory). Optional. */
+  corrections?: OwnedRecordStore<CorrectionRecord>;
   /** Whether handwriting recognition is available (a vision-capable model is configured). */
   visionAvailable: () => boolean;
   /** Runs just before an examination is archived (saves each student's record into long-term storage). */
@@ -599,11 +605,12 @@ export function createExamService(deps: ExamDeps) {
       const check: ScriptCheck = sub.fromChat ? { status: 'complete', pages: { total: 0, ledgered: 0, read: 0, blank: 0, flagged: 0 }, issues: [], questions: { required: 0, answered: 0, missing: [] } }
         : analyzeScript({ sub, pages: mine, othersByFp: byFp, peerPages, scheme: sv?.scheme?.questions.map((q) => ({ number: q.number })), result: exam.results[sub.id] ?? null });
       const res = exam.results[sub.id]; const sum = res && sv?.scheme ? summarizeCandidate(res, sub, sv.scheme, exam.passPercent) : null;
+      const quality = res && sv?.scheme ? qualityOf({ sub, result: res, scheme: sv.scheme, ledger: mine, markedPaper: !!exam.artifacts.find((a) => a.status === 'ready')?.candidatePdfs?.[sub.id] }) : null;
       const phase = sub.state === 'failed' ? 'failed' : done(sub) ? 'done' : working(sub) ? 'working' : 'waiting';
       return { submissionId: sub.id, candidateId: sub.candidateId, candidateName: sub.candidateName ?? null, pages: sub.pages, readPages: mine.filter((p) => p.read).length, phase,
         error: sub.state === 'failed' ? (sub.error?.message ?? 'Processing failed.') : null, boundary: sub.boundary?.source ?? 'file',
         check: { status: check.status, issues: check.issues.filter((i) => i.severity !== 'info' || check.issues.length <= 6).slice(0, 12), questions: check.questions, pages: check.pages },
-        total: sum ? sum.total : null, maxTotal: sum ? sum.maxTotal : null };
+        total: sum ? sum.total : null, maxTotal: sum ? sum.maxTotal : null, quality };
     });
     const real = scripts.filter((s) => s.pages > 0);
     const totalPages = exam.submissions.filter((s) => !s.fromChat).reduce((a, s) => a + s.pages, 0);
@@ -792,7 +799,7 @@ export function createExamService(deps: ExamDeps) {
     try {
       const pref = exam.preferences ?? DEFAULT_PREFERENCES;
       marked = await markCandidate(agent.adapter, agent.model, { scheme, questionIds: scheme.questions.map((q) => q.id), match, questionPaperText: await questionPaperText(userId, exam), runId, schemeVersion: run.schemeVersion, signal, fallbackModel: agent.fallbackModel,
-        preferences: { credit: pref.credit, feedback: pref.feedback, instructions: pref.instructions },
+        preferences: { credit: pref.credit, feedback: pref.feedback, instructions: pref.instructions, verification: pref.verification, learned: pref.learn === false || !deps.corrections ? undefined : correctionLines(await deps.corrections.list(userId, 400).catch(() => []), exam) },
         imagesForQuestions: deps.visualEvidence && agent.supportsVision !== false ? ids => markingImages(userId, examId, sub.id, match, ids) : undefined,
         checkpoints: existing?.runId === runId ? Object.fromEntries(existing.questions.filter(q => q.ai).map(q => [q.questionId, q.ai!])) : undefined,
         onStartQuestion: async questionId => {
@@ -1005,6 +1012,10 @@ export function createExamService(deps: ExamDeps) {
     return { list, scheme, failed, stats: scheme ? classStatistics(list, scheme, e.passPercent, failed.length) : null };
   }
 
+  /** How many decisions are remembered for this lecturer, and deleting them all. */
+  async function correctionMemory(userId: string) { return { remembered: deps.corrections ? (await deps.corrections.list(userId, 5000)).length : 0 }; }
+  async function forgetCorrections(userId: string) { let n = 0; if (deps.corrections) for (const c of await deps.corrections.list(userId, 5000)) { if (await deps.corrections.delete(c.id, userId)) n++; } return { deleted: n }; }
+
   async function overrideMark(userId: string, examId: string, ref: { submission: string; question: string }, input: { marks: number; reason: string }) {
     const exam = await load(userId, examId);
     const sub = findSub(exam, ref.submission);
@@ -1029,6 +1040,9 @@ export function createExamService(deps: ExamDeps) {
       e.results[sub.id].updatedAt = now();
       audit(e, { actor: userId, type: 'override', submissionId: sub.id, candidateId: sub.candidateId, questionId: sq.id, before, after: input.marks, reason: rq.override.reason });
     });
+    // Remember the decision (no student, no answer): it helps with similar questions later. Best effort; never blocks the change.
+    const pref = updated.preferences ?? DEFAULT_PREFERENCES;
+    if (deps.corrections && pref.learn !== false && before !== input.marks) await deps.corrections.put(randomUUID(), userId, { examId, course: exam.course ?? null, question: sq.number, questionText: sq.text ?? '', maxMarks: sq.maxMarks, before, after: input.marks, reason: input.reason.slice(0, 300) } as never).catch(() => undefined);
     return { exam: updated, candidateId: sub.candidateId, question: sq.number, before, after: input.marks, rubricConflict: conflict };
   }
 
@@ -1238,6 +1252,18 @@ export function createExamService(deps: ExamDeps) {
       }
       set.candidatePdfStamps[s.submissionId] = pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections);
       if (pdf) { files.push({ path: `candidates/${name}`, data: pdf, kind: 'candidate_pdf' }); pdfPaths[s.submissionId] = `candidates/${name}`; }
+      // The student's own marking report, built from the same stored marks and filed beside the marked paper.
+      try {
+        const stamp = pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections); let rid = prev?.candidateReports?.[s.submissionId]; let rbuf: Buffer | null = null;
+        if (rid && prev?.candidateReportStamps?.[s.submissionId] === stamp) { try { rbuf = (await deps.fileStore.read(rid, userId)).data; } catch { rid = undefined; } } else rid = undefined;
+        if (!rid || !rbuf) {
+          const approved = res.questions.length > 0 && res.questions.every((q) => !!q.confirmed || !!q.override);
+          rbuf = await buildStudentReport({ examTitle: exam.title, course: exam.course ?? null, candidateId: s.candidateId, candidateName: sub.candidateName ?? null, idLabel: exam.idLabel, generatedAt, result: res, scheme, summary: s, grade: gradeFor(s.percent, exam.passPercent), passPercent: exam.passPercent, status: isReleased(res) ? 'released' : approved ? 'approved' : 'proposal' });
+          rid = (await deps.fileStore.put({ userId, name: name.replace(/_marked\.pdf$/, '_report.pdf'), mime: 'application/pdf', kind: 'pdf', data: rbuf, ttlMs: RETENTION_MS })).id;
+        }
+        (set.candidateReports ??= {})[s.submissionId] = rid; (set.candidateReportStamps ??= {})[s.submissionId] = stamp;
+        files.push({ path: `candidates/${name.replace(/_marked\.pdf$/, '_report.pdf')}`, data: rbuf, kind: 'candidate_report_pdf' });
+      } catch (err) { set.problems.push(`${s.candidateId}: the marking report could not be generated (${err instanceof Error ? err.message.slice(0, 100) : 'error'}).`); }
       files.push({ path: `reports/${safeName(s.candidateId)}_marking.json`, data: Buffer.from(JSON.stringify(candidateReport(exam, s), null, 2)), kind: 'candidate_report' });
     }
     const pdfFiles = files.filter((f) => f.kind === 'candidate_pdf');
@@ -1535,7 +1561,7 @@ export function createExamService(deps: ExamDeps) {
     const g = await Promise.resolve(proposeGroups(exam, isPlaceholderSub, (id) => isReleased(exam.results[id]))).then((x) => x.filter((y) => y.certainty === 'suggested'));
     for (const s of g) exceptions.push({ candidateId: wfLabel(exam, s.primary), type: 'possible_continuation', detail: exam.workflow?.suggestions?.find((x) => x.primaryId === s.primary && s.members.some((m) => x.memberIds.includes(m)))?.reason ?? s.reason, action: 'Merge them if they are the same student (Merge Scripts), otherwise leave them.', members: s.members.map((m) => wfLabel(exam, m)) });
     const { summaries } = currentSummaries(exam);
-    const students = summaries.map((s) => ({ candidateId: s.candidateId, pages: exam.submissions.find((x) => x.id === s.submissionId)?.pages ?? 0, total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, markedPaper: !!latest?.candidatePdfs?.[s.submissionId], needsLook: s.openFlags > 0 }));
+    const students = summaries.map((s) => ({ candidateId: s.candidateId, pages: exam.submissions.find((x) => x.id === s.submissionId)?.pages ?? 0, total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, markedPaper: !!latest?.candidatePdfs?.[s.submissionId], needsLook: s.openFlags > 0, quality: p.scripts.find((x) => x.submissionId === s.submissionId)?.quality ? { overall: p.scripts.find((x) => x.submissionId === s.submissionId)!.quality!.overall, lowest: p.scripts.find((x) => x.submissionId === s.submissionId)!.quality!.lowest } : null }));
     const stages = stagesOf(exam, isPlaceholderSub, exceptions.length);
     const pendingWork = exam.submissions.some((s) => !s.fromChat && s.via !== 'ai_app' && !exam.results[s.id] && s.state !== 'failed') || running || stages.marking > 0;
     const busy = workflowsRunning.has(`${userId}:${examId}`);
@@ -1543,6 +1569,7 @@ export function createExamService(deps: ExamDeps) {
     const done = !busy && !pendingWork && !exporting;
     return { exam: { examId: exam.id, title: exam.title, course: exam.course ?? null }, state: busy ? (exam.workflow?.state ?? 'reading') : done ? 'done' : pendingWork ? 'marking' : exporting ? 'drawing marked papers' : 'idle', done, engine: exam.workflow?.engine ?? null,
       stages, students, exceptions, merged: exam.workflow?.merged ?? [], startedAt: exam.workflow?.startedAt ?? null, error: exam.workflow?.error ?? null,
+      agreement: (() => { let kept = 0, changed = 0, delta = 0; for (const r of Object.values(exam.results)) for (const q of r.questions) { if (q.override && q.ai && q.ai.awardedMarks !== null && q.override.marks !== q.ai.awardedMarks) { changed++; delta += Math.abs(q.override.marks - q.ai.awardedMarks); } else if (q.confirmed && !q.override) kept++; } const decided = kept + changed; return decided ? { decided, kept, changed, keptPercent: Math.round((100 * kept) / decided), meanChange: changed ? Math.round((delta / changed) * 100) / 100 : 0, note: 'Only the marks you have decided on. This is how often you agreed with the AI, not proof either was right.' } : null; })(),
       summary: { students: students.length, completed: students.filter((s) => s.complete).length, averagePercent: students.length ? Math.round((students.reduce((a, s) => a + s.percent, 0) / students.length) * 10) / 10 : null, passRate: (() => { const j = students.filter((s) => s.passed !== null); return j.length ? Math.round((100 * j.filter((s) => s.passed).length) / j.length) : null; })(), exceptions: exceptions.length } };
   }
 
@@ -1883,6 +1910,8 @@ export function createExamService(deps: ExamDeps) {
     if (patch.credit === 'partial' || patch.credit === 'strict') clean.credit = patch.credit;
     if (typeof patch.corrections === 'boolean') clean.corrections = patch.corrections;
     if (patch.feedback === 'brief' || patch.feedback === 'detailed') clean.feedback = patch.feedback;
+    if (typeof patch.learn === 'boolean') clean.learn = patch.learn;
+    if (patch.verification === 'standard' || patch.verification === 'thorough') clean.verification = patch.verification;
     if (typeof patch.instructions === 'string') clean.instructions = patch.instructions.replace(/\s+\n/g, '\n').trim().slice(0, 2000);
     if (typeof patch.overnight === 'boolean') {
       if (patch.overnight && !deps.overnightQueue) throw new ExamInputError('OVERNIGHT_UNAVAILABLE', 'Overnight marking is not available right now.', 503);
@@ -1901,7 +1930,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
+    correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }
