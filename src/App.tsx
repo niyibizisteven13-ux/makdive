@@ -10,6 +10,7 @@ const ConnectClaudePage = lazyPage(() => import('./pages/ConnectClaudePage'));
 const NewExamPage = lazyPage(() => import('./pages/NewExamPage'));
 const RecordsPage = lazyPage(() => import('./pages/RecordsPage'));
 const ArchivePage = lazyPage(() => import('./pages/ArchivePage'));
+const AccountPage = lazyPage(() => import('./pages/AccountPage'));
 
 type Status = 'loading' | 'anonymous' | 'authenticated';
 
@@ -33,6 +34,7 @@ export default function App() {
   } else if (/^\/exams\/new\/?$/.test(path)) page = <NewExamPage />;
   else if (/^\/records(\/|$)/.test(path)) page = <RecordsPage user={user} />;
   else if (/^\/archive\/?$/.test(path)) page = <ArchivePage user={user} />;
+  else if (/^\/account\/?$/.test(path)) page = <AccountPage user={user} />;
   else if (/^\/exams(\/|$)/.test(path)) page = <ExamReviewPage onBack={() => { window.location.href = '/dashboard'; }} />;
   else if (/^\/notebooks(\/|$)/.test(path)) page = <NotebooksPage onBack={() => { window.location.href = '/dashboard'; }} />;
   else if (/^\/(connect|connect-claude)\/?$/.test(path)) page = <ConnectClaudePage onBack={() => { window.location.href = '/dashboard'; }} />;

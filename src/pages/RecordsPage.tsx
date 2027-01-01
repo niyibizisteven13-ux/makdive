@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import AppShell, { Ic } from '../components/AppShell';
 import type { User } from '../auth/authService';
 import { authFetch } from '../utils/authFetch';
+import { passkeysSupported, unlockResults } from '../utils/passkey';
 
 /**
  * Examination records: search a student by registration number or name, open their record, and see the paper as it was attached next
@@ -208,7 +209,31 @@ function Search({ user }: { user?: User | null }) {
   );
 }
 
+/** When the lecturer turned on the passkey lock, results open only after Face ID, a fingerprint or the device PIN. The server enforces it too. */
+function LockGate({ user, children }: { user?: User | null; children: React.ReactNode }) {
+  const [state, setState] = useState<'checking' | 'locked' | 'open'>('checking'); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const check = useCallback(() => { authFetch('/api/account').then(async (r) => (r.ok ? r.json() : null)).then((j) => setState(j && j.protectResults && !j.unlocked ? 'locked' : 'open')).catch(() => setState('open')); }, []);
+  useEffect(check, [check]);
+  const unlock = async () => { setBusy(true); setErr(''); try { await unlockResults(); setState('open'); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } };
+  if (state === 'open') return <>{children}</>;
+  return (
+    <AppShell active="records" user={user}>
+      <style>{CSS}</style>
+      {state === 'checking' ? <div className="dz-skel" aria-busy="true" /> : (
+        <section className="dz-card dz-empty" style={{ maxWidth: 460, margin: '8vh auto 0' }} aria-labelledby="lk">
+          <div style={{ fontSize: 44, lineHeight: 1 }} aria-hidden="true">🔒</div>
+          <b id="lk" style={{ marginTop: 14 }}>Results are locked</b>
+          Confirm it is you with Face ID, your fingerprint or your device PIN.
+          <div style={{ marginTop: 18 }}><button className="dz-btn" onClick={() => void unlock()} disabled={busy || !passkeysSupported()}>{busy ? 'Waiting for your device…' : 'Unlock'}</button></div>
+          {err && <p role="alert" style={{ color: 'var(--red)', fontSize: 13, marginTop: 12 }}>{err}</p>}
+          <p style={{ marginTop: 14, fontSize: 12 }}><a href="/account" className="rc-link">Lock settings</a></p>
+        </section>
+      )}
+    </AppShell>
+  );
+}
+
 export default function RecordsPage({ user }: { user?: User | null }) {
   const m = window.location.pathname.match(/^\/records\/([^/]+)\/?$/);
-  return m ? <StudentView reg={decodeURIComponent(m[1])} user={user} /> : <Search user={user} />;
+  return <LockGate user={user}>{m ? <StudentView reg={decodeURIComponent(m[1])} user={user} /> : <Search user={user} />}</LockGate>;
 }

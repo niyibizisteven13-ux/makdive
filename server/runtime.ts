@@ -23,6 +23,7 @@ import { getFileUrlSecret } from './auth/secrets.js';
 import { isPrimary } from './utils/cluster.js';
 import logger from './utils/logger.js';
 import { createAutoPipeline } from './services/autoPipeline.js';
+import { createAccount, type AccountRecord } from './services/account.js';
 
 const num = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : d);
 const dir = (env: string | undefined, fallback: string) => path.resolve(env ?? fallback);
@@ -66,8 +67,11 @@ export const examService = createExamService({
 const RECORDS_RETENTION_MS = num(process.env.RECORDS_RETENTION_DAYS, 5 * 365) * 24 * 60 * 60 * 1000;
 export const recordStore = new OwnedRecordStore<StudentRecord>(process.env.RECORDS_DIR ?? './data/records', RECORDS_RETENTION_MS);
 const recordFiles = new FileStore({ dir: process.env.RECORD_FILES_DIR ?? './data/record-files', secret: getFileUrlSecret(), defaultTtlMs: RECORDS_RETENTION_MS, maxFileBytes: num(process.env.MAX_UPLOAD_MB, 200) * 1024 * 1024 });
+/** Profile and passkeys: kept five years after the last change, like the records. */
+export const accountStore = new OwnedRecordStore<AccountRecord>(process.env.ACCOUNT_DIR ?? './data/account', RECORDS_RETENTION_MS);
+export const account = createAccount(accountStore);
 export const records = createRecords({
-  store: recordStore, files: recordFiles, exams: examStore, retentionMs: RECORDS_RETENTION_MS, isReleased, summaries: (e) => examService.summaries(e),
+  store: recordStore, files: recordFiles, exams: examStore, retentionMs: RECORDS_RETENTION_MS, profile: async (u) => { const p = await account.profileOf(u); return { name: [p.title, p.displayName].filter(Boolean).join(' ') || null, institution: p.institution || null }; }, isReleased, summaries: (e) => examService.summaries(e),
   readExamFile: async (userId, id) => { const f = await fileStore.read(id, userId); return { data: f.data, mime: f.meta.mime, name: f.meta.name }; },
 });
 

@@ -41,6 +41,7 @@ export default function DashboardPage({ user }: { user?: User | null }) {
   const [exams, setExams] = useState<ExamRow[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [papers, setPapers] = useState<Paper[] | null>(null);
+  const [needProfile, setNeedProfile] = useState(false);
   const [nbs, setNbs] = useState<NbRow[] | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats | null | 'loading'>(null);
@@ -48,6 +49,7 @@ export default function DashboardPage({ user }: { user?: User | null }) {
   const load = useCallback(() => {
     setFailed(false);
     authFetch('/api/exams').then(async (r) => { if (!r.ok) throw new Error(); const j = await r.json(); setExams(j.exams ?? []); }).catch(() => { setExams([]); setFailed(true); });
+    authFetch('/api/account').then(async (r) => (r.ok ? r.json() : null)).then((j) => setNeedProfile(!!j && !j.profileComplete)).catch(() => undefined);
     authFetch('/api/records/recent?limit=8').then(async (r) => (r.ok ? r.json() : null)).then((j) => setPapers(j?.papers ?? [])).catch(() => setPapers([]));
     authFetch('/api/notebooks').then(async (r) => (r.ok ? r.json() : null)).then((j) => setNbs(j?.notebooks ?? [])).catch(() => setNbs([]));
   }, []);
@@ -81,6 +83,8 @@ export default function DashboardPage({ user }: { user?: User | null }) {
           <h1>Dashboard</h1>
           <div className="r"><a className="dz-btn" href="/exams/new"><Ic n="plus" s={16} />New exam</a></div>
         </div>
+
+        {needProfile && <a className="dz-card" href="/account" style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, textDecoration: 'none', color: 'inherit' }}><span style={{ flex: 1 }}><b>Finish your profile</b><br /><span style={{ color: 'var(--mute)', fontSize: 13 }}>Add your name and institution. They head your marks sheets.</span></span><Ic n="right" s={16} /></a>}
 
         {failed && <div className="dz-card" role="alert" style={{ marginBottom: 12 }}>Couldn&rsquo;t load your exams. <button className="dz-btn ghost" style={{ marginLeft: 10 }} onClick={load}>Try again</button></div>}
 
