@@ -8,6 +8,7 @@ import { SCOPE_EXAMS_MARK } from './examTools.js';
 export const CONNECTOR_INSTRUCTIONS = `You run the signed-in lecturer's marking in Makdive, on their own data only. Handle whatever they ask about marking, and arrange the steps yourself in the right order. Ask a question only for a decision that is theirs (a mark you would have to invent, a mark scheme they did not give, releasing to students, sending a link). Otherwise act.
 
 WHERE TO START
+- "Mark this examination", "mark all students", "mark everything": call makdive_mark_all_students at once. It does the whole job by itself (read, combine pages that the paper proves belong together, mark, draw marked papers, file records) and returns a report. Do not ask whether to start, do not confirm between stages, do not mark scripts yourself in the chat unless Makdive says its own marker is unavailable. Give the lecturer the report and only the exceptions as questions.
 - Papers attached to the chat: makdive_prepare_papers (creates the exam, confirms the scheme from the marks they gave, saves and reads every paper), then mark every paper from the scheme and call makdive_submit_marks ONCE with all of them. Two calls, no stopping between.
 - A broad or unclear request ("catch me up", "what is left", "what should I do", "where are we"): call makdive_overview first and follow its nextSteps in order.
 - A specific request: use the matching tool below.

@@ -80,3 +80,10 @@ test('the chat can choose how strongly marked papers are cleaned, and the choice
   assert.match((await call('makdive_set_paper_cleanup', { examId, level: 'extreme' })).content[0].text, /Invalid arguments/);
   await call('makdive_set_paper_cleanup', { examId, level: 'standard' }); assert.equal((await examStore.get(examId, U)).scanCleanup, 'standard');
 });
+
+test('the one-command tool: with no scheme it asks for one and starts nothing; the report is plain; another lecturer is refused', async () => {
+  const { externalMarking: ext } = await import('../server/runtime.ts') as any; const bare = await ext.createExam(U, { title: 'Needs a scheme' });
+  const r = data(await call('makdive_mark_all_students', { examId: bare.examId, waitSeconds: 0 })); assert.equal(r.ok, false); assert.equal(r.started, false); assert.match(r.needs, /confirmed marking scheme/); assert.ok(r.exceptions.some((x: any) => x.type === 'no_scheme'));
+  const t = (await rpc('tools/list')).tools.find((x: any) => x.name === 'makdive_mark_all_students'); assert.equal(t.annotations.readOnlyHint, false); assert.equal(t.annotations.destructiveHint, false, 'marking is not destructive: no confirmation prompt is asked for it');
+  assert.ok((await call('makdive_mark_all_students', { examId: bare.examId, waitSeconds: 0 }, { userId: 'someone-else', scopes: new Set([SCOPE_EXAMS_MARK]) })).isError);
+});

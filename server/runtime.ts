@@ -97,6 +97,7 @@ export const platformDeps = {
   records, shares,
   confirm: async (u: string, examId: string, reg: string, question?: string) => { await examService.confirmResults(u, examId, { submission: reg, ...(question ? { question } : {}) }); return { confirmed: true }; },
   release: (u: string, examId: string, refs: string[] | 'all') => examService.release(u, examId, refs).then((r: any) => ({ released: r.released as string[], skipped: r.skipped as Array<{ candidateId: string; reason: string }> })),
+  markAll: (u: string, examId: string) => examService.markAll(u, examId) as never, report: (u: string, examId: string) => examService.workflowReport(u, examId) as never,
   preview: (u: string, examId: string, scripts: string[]) => examService.previewMerge(u, examId, scripts) as never,
   merge: (u: string, examId: string, i: { scripts: string[]; primary?: string; identity?: string }) => examService.mergeScripts(u, examId, { primary: i.primary ?? i.scripts[0], scripts: i.scripts, identity: i.identity }) as never,
   undoMerge: (u: string, examId: string, mergeId: string) => examService.undoMerge(u, examId, mergeId),

@@ -413,6 +413,12 @@ examsRouter.get('/:examId/review/:submissionId', async (req, res) => {
   } catch (err) { fail(req, res, err); }
 });
 
+/** "Mark all students": one call runs the whole workflow in the background; the report is what the progress screen shows. Safe to call again. */
+examsRouter.post('/:examId/mark-all', async (req, res) => {
+  try { const b = z.object({ engine: z.enum(['makdive', 'chat']).optional() }).strict().parse(req.body ?? {}); res.status(202).json(await examService.markAll(userIdOf(req), req.params.examId, b)); } catch (err) { fail(req, res, err); }
+});
+examsRouter.get('/:examId/workflow', async (req, res) => { try { res.set('Cache-Control', 'private, no-store').json(await examService.workflowReport(userIdOf(req), req.params.examId)); } catch (err) { fail(req, res, err); } });
+
 /** Merging scripts into one student's script: preview, merge, undo, history. Owner only; the exam service checks everything again. */
 const pageRef = z.object({ submissionId: z.string().min(1).max(80), page: z.number().int().min(1).max(5000) });
 examsRouter.post('/:examId/merge/preview', async (req, res) => {

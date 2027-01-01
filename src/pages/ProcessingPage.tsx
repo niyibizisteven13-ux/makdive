@@ -9,6 +9,7 @@ import MergeSheet from '../components/MergeSheet';
  * or an estimate. Scripts that need a look say exactly why (missing, duplicate or out-of-order pages, unreadable writing, unmarked questions).
  */
 type Issue = { code: string; severity: 'info' | 'warn' | 'error'; page?: number; detail: string };
+type Wf = { state: string; done: boolean; stages: { received: number; identified: number; pagesTotal: number; pagesOrganized: number; merged: number; marking: number; marksSaved: number; annotated: number; completed: number; exceptions: number }; exceptions: Array<{ candidateId: string | null; type: string; detail: string; action: string; members?: string[] }>; merged: Array<{ candidateId: string; pages: number; reason: string }>; summary: { students: number; completed: number; averagePercent: number | null; passRate: number | null }; error: string | null };
 type Script = { submissionId: string; candidateId: string; candidateName: string | null; pages: number; readPages: number; phase: 'done' | 'working' | 'waiting' | 'failed'; error: string | null; boundary: string;
   check: { status: 'pending' | 'complete' | 'needs_review' | 'incomplete'; issues: Issue[]; questions: { required: number; answered: number; missing: string[] }; pages: { total: number; ledgered: number; read: number; blank: number; flagged: number } }; total: number | null; maxTotal: number | null };
 type Data = { exam: { examId: string; title: string; course: string | null; archived: boolean; schemeConfirmed: boolean };
@@ -54,9 +55,11 @@ function Ring({ pct, working }: { pct: number; working: boolean }) {
 export default function ProcessingPage({ user }: { user?: User | null }) {
   const examId = window.location.pathname.match(/^\/exams\/([^/]+)\/processing\/?$/)?.[1] ?? '';
   const [sel, setSel] = useState<string[]>([]); const [merging, setMerging] = useState(false); const [merges, setMerges] = useState<Array<{ mergeId: string; primary: string; scripts: Array<{ candidateId: string; pages: number }>; pages: number; undone: boolean; canUndo: boolean; at: string }>>([]);
+  const [wf, setWf] = useState<Wf | null>(null); const [starting, setStarting] = useState(false); const [suggest, setSuggest] = useState<string[] | null>(null);
   const [d, setD] = useState<Data | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [note, setNote] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const load = useCallback(async () => {
+    authFetch(`/api/exams/${encodeURIComponent(examId)}/workflow`).then(async (r) => { if (r.ok) setWf(await r.json()); }).catch(() => undefined);
     try { const r = await authFetch(`/api/exams/${encodeURIComponent(examId)}/processing`); const j = await r.json().catch(() => ({})) as Data & { error?: string }; if (!r.ok) throw new Error(j.error || 'This examination could not be loaded.'); setD(j); setErr(''); return j; }
     catch (e) { setErr((e as Error).message); return null; }
   }, [examId]);
@@ -68,6 +71,7 @@ export default function ProcessingPage({ user }: { user?: User | null }) {
   const loadMerges = useCallback(() => { authFetch(`/api/exams/${encodeURIComponent(examId)}/merges`).then(async (r) => { if (r.ok) setMerges(((await r.json()) as { merges: typeof merges }).merges); }).catch(() => undefined); }, [examId]);
   useEffect(() => { loadMerges(); }, [loadMerges]);
   const undoMerge = async (mergeId: string) => { setBusy(true); setNote(''); try { const r = await authFetch(`/api/exams/${encodeURIComponent(examId)}/merge/${encodeURIComponent(mergeId)}/undo`, { method: 'POST' }); const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error || 'Could not undo.'); setNote('Merge undone. The separate scripts are back.'); setSel([]); await load(); loadMerges(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } };
+  const markAll = async () => { setStarting(true); setNote(''); setErr(''); try { const r = await authFetch(`/api/exams/${encodeURIComponent(examId)}/mark-all`, { method: 'POST', body: JSON.stringify({}) }); const j = await r.json().catch(() => ({})) as { error?: string; reason?: string; alreadyRunning?: boolean }; if (!r.ok) throw new Error(j.error || 'Could not start.'); setNote(j.reason === 'no_scheme' ? 'Confirm the marking scheme first; then Makdive can mark everything.' : j.alreadyRunning ? 'Already running. It keeps going if you close this page.' : 'Started. Makdive reads, groups, marks and draws the marked papers by itself.'); await load(); } catch (e) { setErr((e as Error).message); } finally { setStarting(false); } };
   const resume = async () => { setBusy(true); setNote(''); try { const r = await authFetch(`/api/exams/${encodeURIComponent(examId)}/resume`, { method: 'POST' }); const j = await r.json().catch(() => ({})) as { error?: string; resumed?: number }; if (!r.ok) throw new Error(j.error || 'It could not be resumed.'); setNote(`Resumed ${j.resumed} script${j.resumed === 1 ? '' : 's'}. Pages already read are not read again.`); await load(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } };
 
   const c = d?.counts; const pct = c && c.pages ? Math.min(100, Math.round((c.pagesRead / c.pages) * 100)) : 0;
@@ -96,13 +100,28 @@ export default function ProcessingPage({ user }: { user?: User | null }) {
               <div className="big">{c.pagesRead} <small>of {c.pages} pages read</small></div>
               <div className="line">{sentence}</div>
               <div className="pr-act">
-                <button className="dz-btn" onClick={() => void resume()} disabled={!d.canResume || busy}>{busy ? 'Resuming…' : d.canResume ? `Resume processing (${d.resumeCount})` : 'Resume processing'}</button>
+                <button className="dz-btn" onClick={() => void markAll()} disabled={starting || !d.exam.schemeConfirmed || (!!wf && !wf.done && wf.state !== 'idle')}>{starting ? 'Starting…' : wf && !wf.done && wf.state !== 'idle' ? 'Working…' : 'Mark all students'}</button>
+                <button className="dz-btn ghost" onClick={() => void resume()} disabled={!d.canResume || busy}>{busy ? 'Resuming…' : d.canResume ? `Resume processing (${d.resumeCount})` : 'Resume processing'}</button>
                 <a className="dz-btn ghost" href={`/exams/${encodeURIComponent(d.exam.examId)}/review`}>Open exam</a>
               </div>
               {note && <div role="status" style={{ color: 'var(--green)', fontSize: 13, marginTop: 10 }}>{note}</div>}
               {d.ledgerPending > 0 && <div style={{ color: 'var(--mute)', fontSize: 13, marginTop: 10 }}>Checking the pages of {d.ledgerPending} script{d.ledgerPending === 1 ? '' : 's'}…</div>}
             </div>
           </section>
+
+          {wf && (
+            <section className="dz-card pr-sec" aria-labelledby="pr-wf"><h2 id="pr-wf">Workflow</h2>
+              <div className="pr-tiles" style={{ marginTop: 6 }}>
+                {([['Scripts received', wf.stages.received], ['Students identified', `${wf.stages.identified}/${wf.stages.received}`], ['Pages organised', `${wf.stages.pagesOrganized}/${wf.stages.pagesTotal}`], ['Being marked', wf.stages.marking], ['Marks saved', wf.stages.marksSaved], ['Marked papers drawn', `${wf.stages.annotated}/${wf.stages.marksSaved}`], ['Completed results', wf.stages.completed], ['Need your attention', wf.stages.exceptions]] as Array<[string, string | number]>).map(([t, v]) => <div key={t} className={`pr-tile${t === 'Need your attention' && wf.stages.exceptions ? ' warn' : t === 'Completed results' && wf.done ? ' ok' : ''}`}><b>{v}</b><span>{t}</span></div>)}
+              </div>
+              {wf.merged.length > 0 && <div style={{ color: 'var(--green)', fontSize: 13, marginTop: 10 }}>Combined automatically: {wf.merged.map((m) => `${m.candidateId} (${m.pages} pages)`).join(', ')}. Undo is in Merges below.</div>}
+              {wf.error && <div role="alert" style={{ color: 'var(--red)', fontSize: 13, marginTop: 10 }}>{wf.error}</div>}
+              {wf.done && wf.summary.students > 0 && <div style={{ marginTop: 12, fontSize: 14 }}><b>Final report:</b> {wf.summary.completed} of {wf.summary.students} students marked{wf.summary.averagePercent !== null ? `, average ${wf.summary.averagePercent}%` : ''}{wf.summary.passRate !== null ? `, pass rate ${wf.summary.passRate}%` : ''}. Approving and releasing stay with you.</div>}
+              {wf.exceptions.length > 0 && (
+                <ul className="pr-issues" style={{ marginTop: 12 }}>
+                  {wf.exceptions.map((x, i) => <li key={i} className="warn"><i /><span><b>{x.candidateId ?? 'Exam'}</b> · {x.detail} <span style={{ color: 'var(--mute)' }}>{x.action}</span>{x.type === 'possible_continuation' && x.members && d && <> <button className="dz-btn ghost" style={{ minHeight: 30, padding: '0 12px', fontSize: 12 }} onClick={() => { const ids = [x.candidateId!, ...x.members!].map((l) => d.scripts.find((s) => s.candidateId === l)?.submissionId).filter((v): v is string => !!v); setSuggest(ids); }}>Review and merge</button></>}</span></li>)}
+                </ul>)}
+            </section>)}
 
           <div className="pr-tiles">
             <div className="pr-tile"><b>{c.students}</b><span>Students</span></div>
@@ -144,6 +163,7 @@ export default function ProcessingPage({ user }: { user?: User | null }) {
             </section>)}
         </>
       )}
+      {suggest && d && <MergeSheet examId={examId} scripts={suggest} onClose={() => setSuggest(null)} onDone={() => { setSuggest(null); void load(); loadMerges(); }} />}
       {merging && d && <MergeSheet examId={examId} scripts={sel} onClose={() => { setMerging(false); }} onDone={() => { setSel([]); void load(); loadMerges(); }} />}
     </AppShell>
   );

@@ -29,6 +29,7 @@ import { DEFAULT_PREFERENCES, type ArtifactSet, type AuditEvent, type CandidateR
 import { buildWorkbook } from './workbook.js';
 import { identityFromPaper, isPlaceholderId, sameName, resolveIdentity } from './identity.js';
 import { buildMergedPdf, planMerge, type PageRef } from './merge.js';
+import { proposeGroups, stagesOf, type WorkflowException } from './workflow.js';
 
 /**
  * Examination marking service: exams, versioned marking schemes, candidate uploads, background marking
@@ -1436,6 +1437,90 @@ export function createExamService(deps: ExamDeps) {
     return (e.merges ?? []).map((m) => { const p = e.submissions.find((s) => s.id === m.primaryId); return { mergeId: m.id, at: m.at, primary: p?.candidateId ?? m.before.candidateId, scripts: [m.before, ...m.removed].map((s) => ({ candidateId: s.candidateId, pages: s.pages })), pages: m.order.length, excluded: m.excluded.length, undone: !!m.undoneAt, canUndo: !m.undoneAt && p?.mergeId === m.id && !isReleased(e.results[m.primaryId]) }; });
   }
 
+  // ── The one-command workflow ───────────────────────────────────────────────────────────────────────────────────────────────────
+  const workflowsRunning = new Set<string>();
+  const activeRun = (e: ExamRecord) => e.runs.some((r) => !FINISHED_RUN.includes(r.state));
+  const wfLabel = (e: ExamRecord, id: string) => e.submissions.find((s) => s.id === id)?.candidateId ?? id;
+
+  /** Combines pages that the printed page numbers prove belong together. Weaker evidence is only reported as a suggestion. Safe to run again. */
+  async function autoGroup(userId: string, examId: string) {
+    const exam = await load(userId, examId); assertActive(exam);
+    const proposals = proposeGroups(exam, isPlaceholderSub, (id) => isReleased(exam.results[id]));
+    const merged: Array<{ candidateId: string; pages: number; reason: string }> = []; const failed: Array<{ primary: string; members: string[]; error: string }> = [];
+    for (const g of proposals.filter((x) => x.certainty === 'certain')) {
+      try { const r = await mergeScripts(userId, examId, { primary: g.primary, scripts: [g.primary, ...g.members] }); merged.push({ candidateId: r.candidateId, pages: r.pages, reason: g.reason }); }
+      catch (e) { failed.push({ primary: wfLabel(exam, g.primary), members: g.members.map((m) => wfLabel(exam, m)), error: e instanceof Error ? e.message : 'failed' }); }
+    }
+    const suggested = proposals.filter((x) => x.certainty === 'suggested').map((g) => ({ primary: wfLabel(exam, g.primary), primaryId: g.primary, members: g.members.map((m) => wfLabel(exam, m)), memberIds: g.members, reason: g.reason }));
+    return { merged, suggested, failed };
+  }
+
+  /** What is done, what is in progress and what needs the lecturer, from the stored data. Registration numbers (or the identity on the paper) only. */
+  async function workflowReport(userId: string, examId: string) {
+    const exam = await load(userId, examId); const sv = confirmedScheme(exam); const p = await processing(userId, examId);
+    const latest = exam.artifacts.find((a) => a.status === 'ready'); const exceptions: WorkflowException[] = [];
+    if (!sv?.scheme) exceptions.push({ candidateId: null, type: 'no_scheme', detail: 'There is no confirmed marking scheme yet.', action: 'Give or confirm the marking scheme; marking starts by itself after that.' });
+    const running = activeRun(exam);
+    for (const sc of p.scripts) {
+      const sub = exam.submissions.find((s) => s.id === sc.submissionId)!;
+      if (sc.phase === 'failed') exceptions.push({ candidateId: sc.candidateId, type: 'failed', detail: sc.error ?? 'Processing failed.', action: 'Resume processing; if it fails again the paper may be unreadable or damaged.' });
+      else if (sc.phase === 'waiting' && !exam.results[sc.submissionId] && !running && !!sv?.scheme && !sub.fromChat && sub.via !== 'ai_app') exceptions.push({ candidateId: sc.candidateId, type: 'not_marked', detail: 'Not marked yet.', action: 'Mark all students again, or resume processing.' });
+      if (!sub.fromChat && isPlaceholderSub(sub)) exceptions.push({ candidateId: sc.candidateId, type: 'unidentified', detail: 'No registration number or name could be read on this paper, so it has a made-up label.', action: 'Tell Makdive who this is (or merge it into the student it belongs to).' });
+      const bad = sc.check.issues.filter((i) => i.severity !== 'info'); if (sc.phase === 'done' && bad.length) { const miss = bad.find((i) => i.code === 'missing_page'); exceptions.push({ candidateId: sc.candidateId, type: miss ? 'missing_page' : 'needs_review', detail: bad.slice(0, 2).map((i) => i.detail).join(' '), action: miss ? 'Find the missing page and add it (or merge it in).' : 'Check the flagged pages or answers.' }); }
+    }
+    const g = await Promise.resolve(proposeGroups(exam, isPlaceholderSub, (id) => isReleased(exam.results[id]))).then((x) => x.filter((y) => y.certainty === 'suggested'));
+    for (const s of g) exceptions.push({ candidateId: wfLabel(exam, s.primary), type: 'possible_continuation', detail: s.reason, action: 'Merge them if they are the same student (Merge Scripts), otherwise leave them.', members: s.members.map((m) => wfLabel(exam, m)) });
+    const { summaries } = currentSummaries(exam);
+    const students = summaries.map((s) => ({ candidateId: s.candidateId, pages: exam.submissions.find((x) => x.id === s.submissionId)?.pages ?? 0, total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, markedPaper: !!latest?.candidatePdfs?.[s.submissionId], needsLook: s.openFlags > 0 }));
+    const stages = stagesOf(exam, isPlaceholderSub, exceptions.length);
+    const pendingWork = exam.submissions.some((s) => !s.fromChat && s.via !== 'ai_app' && !exam.results[s.id] && s.state !== 'failed') || running || stages.marking > 0;
+    const busy = workflowsRunning.has(`${userId}:${examId}`);
+    const exporting = stages.marksSaved > 0 && stages.annotated < stages.marksSaved && !!sv?.scheme && !exam.archivedAt;
+    const done = !busy && !pendingWork && !exporting;
+    return { exam: { examId: exam.id, title: exam.title, course: exam.course ?? null }, state: busy ? (exam.workflow?.state ?? 'reading') : done ? 'done' : pendingWork ? 'marking' : exporting ? 'drawing marked papers' : 'idle', done, engine: exam.workflow?.engine ?? null,
+      stages, students, exceptions, merged: exam.workflow?.merged ?? [], startedAt: exam.workflow?.startedAt ?? null, error: exam.workflow?.error ?? null,
+      summary: { students: students.length, completed: students.filter((s) => s.complete).length, averagePercent: students.length ? Math.round((students.reduce((a, s) => a + s.percent, 0) / students.length) * 10) / 10 : null, passRate: (() => { const j = students.filter((s) => s.passed !== null); return j.length ? Math.round((100 * j.filter((s) => s.passed).length) / j.length) : null; })(), exceptions: exceptions.length } };
+  }
+
+  /**
+   * "Mark all students": one call does the whole job in the background and is safe to call again. It makes the page ledger, reads every script, combines the
+   * pages that the paper itself proves belong together, marks every unmarked script with the confirmed scheme, and the pipeline then draws the marked papers and
+   * files everything in the student records. It never approves or releases anything, and it stops for the lecturer only on a real question.
+   */
+  async function markAll(userId: string, examId: string, opts: { engine?: 'makdive' | 'chat' } = {}) {
+    const exam = await load(userId, examId); assertActive(exam); const key = `${userId}:${examId}`; const engine = opts.engine ?? 'makdive';
+    if (!confirmedScheme(exam)?.scheme) return { started: false, reason: 'no_scheme', report: await workflowReport(userId, examId) };
+    if (workflowsRunning.has(key)) return { started: false, alreadyRunning: true, report: await workflowReport(userId, examId) };
+    workflowsRunning.add(key);
+    const setWf = (fn: (w: NonNullable<ExamRecord['workflow']>) => void) => mutate(userId, examId, (e) => { if (e.workflow) fn(e.workflow); }).catch(() => undefined);
+    await mutate(userId, examId, (e) => { e.workflow = { state: 'reading', engine, startedAt: now(), merged: [] }; });
+    void (async () => {
+      try {
+        await ensureLedger(userId, examId);
+        const readAll = async () => {
+          const cur = await load(userId, examId); const todo = cur.submissions.filter((s) => !s.fromChat && s.fileId && !s.documentId).map((s) => s.id);
+          for (let i = 0; i < todo.length; i += 3) await Promise.all(todo.slice(i, i + 3).map((id) => readScript(userId, examId, id).catch(() => null)));
+        };
+        await readAll();
+        await setWf((w) => { w.state = 'grouping'; });
+        const g = await autoGroup(userId, examId);
+        if (g.merged.length) { await setWf((w) => { w.merged = g.merged; }); await readAll(); }
+        if (engine === 'makdive') {
+          await setWf((w) => { w.state = 'marking'; });
+          const cur = await load(userId, examId);
+          const ids = cur.submissions.filter((s) => !s.fromChat && s.fileId && !cur.results[s.id] && !['validating', 'recognizing', 'matching_questions', 'marking', 'verifying', 'generating_artifacts'].includes(s.state)).map((s) => s.id);
+          // Papers that came from a chat are marked by Makdive too when asked for: the lecturer said "mark all students".
+          if (ids.length) await mutate(userId, examId, (e) => { for (const s of e.submissions) if (ids.includes(s.id) && s.via === 'ai_app') delete s.via; });
+          if (ids.length && !activeRun(await load(userId, examId))) await startMarking(userId, examId, { submissionIds: ids });
+        }
+        await setWf((w) => { w.state = engine === 'makdive' ? 'marking' : 'done'; if (engine !== 'makdive') w.finishedAt = now(); });
+      } catch (e) {
+        await setWf((w) => { w.state = 'failed'; w.error = e instanceof Error ? e.message.slice(0, 300) : 'The workflow stopped.'; w.finishedAt = now(); });
+      } finally { workflowsRunning.delete(key); }
+    })();
+    return { started: true, report: await workflowReport(userId, examId) };
+  }
+
   async function archiveExam(userId: string, examId: string) {
     const exam = await load(userId, examId); if (exam.archivedAt) return archiveSummary(exam);
     if (exam.runs.some((r) => !['completed', 'completed_with_warnings', 'failed', 'cancelled'].includes(r.state))) throw new ExamInputError('MARKING_IN_PROGRESS', 'Marking is still running. Archive it when it finishes.', 409);
@@ -1751,7 +1836,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    previewMerge, mergeScripts, undoMerge, listMerges,
+    previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }

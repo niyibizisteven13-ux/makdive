@@ -315,6 +315,8 @@ export interface ExamRecord extends OwnedRecord {
   idLabel?: string;
   /** The page ledger: every page of every script. Built after upload, filled in as pages are read. */
   pages?: PageEntry[];
+  /** The one-command workflow ("Mark all students"): where it is, and what it did on the way. */
+  workflow?: { state: 'reading' | 'grouping' | 'marking' | 'done' | 'failed'; engine: 'makdive' | 'chat'; startedAt: string; finishedAt?: string; merged: Array<{ candidateId: string; pages: number; reason: string }>; error?: string };
   /** Merges of scripts into one student's script, newest last. An undone merge stays listed. */
   merges?: MergeRecord[];
   /** Set when the lecturer archived this examination: hidden from the active lists, read-only, kept for years. */
