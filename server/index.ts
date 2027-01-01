@@ -14,7 +14,8 @@ import logger from './utils/logger.js';
 import { contentSecurityPolicy } from './utils/csp.js';
 import { cookieParser } from './utils/cookies.js';
 import { fileJobQueue } from './ai.js';
-import { startRuntime, externalMarking, notebooks, paperView, paperAdjust, paperRebuild, platformDeps, workflowDeps } from './runtime.js';
+import { startRuntime } from './runtime.js';
+import { buildToolset, toolsetVersion } from './toolset.js';
 import { shutdownOcr } from './services/documents/ocr.js';
 import { generalLimiter } from '../production/rateLimiter.js';
 import { requireAuth } from '../production/auth.js';
@@ -25,16 +26,13 @@ import { recordsRouter } from './routes/recordRoutes.js';
 import { accountRouter, requireUnlock } from './routes/accountRoutes.js';
 import { publicShareRouter, sharesRouter } from './routes/shareRoutes.js';
 import { paperRouter } from './routes/paperRoutes.js';
-import { paperTools } from './services/mcp/paperTools.js';
-import { platformTools } from './services/mcp/platformTools.js';
-import { workflowTools } from './services/mcp/workflowTools.js';
 import { CONNECTOR_INSTRUCTIONS, skillPrompts } from './services/mcp/skills.js';
 import { paperViewerResource } from './services/mcp/paperViewer.js';
 import { createMcpPublicRouter, createMcpAccountRouter, mcpConnectorEnabled } from './routes/mcpRoutes.js';
 import { memoryStore } from './services/mcp/oauth.js';
 import { prismaMcpStore } from './services/mcp/prismaStore.js';
-import { examTools, examPrompts } from './services/mcp/examTools.js';
-import { notebookTools, notebookPrompts } from './services/mcp/notebookTools.js';
+import { examPrompts } from './services/mcp/examTools.js';
+import { notebookPrompts } from './services/mcp/notebookTools.js';
 import { signUploadLink } from './services/exams/uploadLink.js';
 import { getFileUrlSecret } from './auth/secrets.js';
 import { createMakdiveSiteRouter } from './routes/makdiveSite.js';
@@ -110,7 +108,10 @@ if (mcpConnectorEnabled()) {
   const store = process.env.DATABASE_URL ? prismaMcpStore : memoryStore();
   const issuer = (process.env.MCP_PUBLIC_URL || process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
   const extra = (process.env.MCP_OAUTH_EXTRA_REDIRECTS || '').split(',').map((x) => x.trim()).filter(Boolean);
-  app.use(createMcpPublicRouter({ store, tools: [...examTools(externalMarking), ...paperTools({ paperView, adjust: paperAdjust, rebuild: paperRebuild }), ...platformTools(platformDeps), ...workflowTools(workflowDeps), ...notebookTools(notebooks, { uploadLink: (u, n) => { try { return `${issuer}/n/${signUploadLink(u, n, getFileUrlSecret(), Date.now(), undefined, 'notebook')}`; } catch { return null; } }, pageUrl: (n) => `${issuer}/notebooks/${n}` })], prompts: [...examPrompts, ...skillPrompts, ...notebookPrompts], instructions: CONNECTOR_INSTRUCTIONS, resources: [paperViewerResource(() => (process.env.APP_BASE_URL || issuer).replace(/\/$/, ''))], issuer, appUrl: issuer, extraRedirects: extra }));
+  const toolset = buildToolset(issuer);
+  // Lets anyone check which tool list this server is serving (a count and a fingerprint, nothing else) without going through an AI app's cached copy.
+  app.get('/api/mcp-version', (_req, res) => { res.set('Cache-Control', 'no-store').json({ toolsetVersion: toolsetVersion(toolset), tools: toolset.length }); });
+  app.use(createMcpPublicRouter({ store, tools: toolset, toolsetVersion: toolsetVersion(toolset), prompts: [...examPrompts, ...skillPrompts, ...notebookPrompts], instructions: CONNECTOR_INSTRUCTIONS, resources: [paperViewerResource(() => (process.env.APP_BASE_URL || issuer).replace(/\/$/, ''))], issuer, appUrl: issuer, extraRedirects: extra }));
   app.use('/api/mcp-oauth', requireAuth, createMcpAccountRouter({ store, issuer, extraRedirects: extra }));
 }
 

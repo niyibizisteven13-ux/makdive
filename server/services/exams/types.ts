@@ -145,7 +145,12 @@ export interface CriterionResult {
 export type PenStyle = 'underline' | 'circle' | 'box' | 'highlight';
 export type PenKind = PenStyle | 'tick' | 'cross' | 'note';
 /** A mark the teacher drew on a page (fractions of the page as displayed, top-left origin). */
-export interface PenMark { id: string; page: number; kind: PenKind; x0: number; y0: number; x1: number; y1: number; text?: string; by: string; at: string }
+export type PenColour = 'red' | 'green' | 'blue' | 'black' | 'orange';
+/**
+ * Where the AI app (or the teacher) may write on the paper. Coordinates are fractions of the page AS DISPLAYED (upright, not deskewed), origin at the TOP-LEFT:
+ * x0,y0 is the top-left corner and x1,y1 the bottom-right. The extra fields record why the mark is there and keep it editable and auditable.
+ */
+export interface PenMark { id: string; page: number; kind: PenKind; x0: number; y0: number; x1: number; y1: number; text?: string; by: string; at: string; colour?: PenColour; confidence?: number; evidence?: string; question?: string; criterion?: string; source?: 'ai_app' | 'teacher' }
 
 /** How sure the marking is, from the marker's own estimate capped by what code found (flags, evidence). */
 export interface MarkConfidence { level: 'high' | 'medium' | 'low'; score: number; basis: string[] }
@@ -234,7 +239,7 @@ export interface AuditEvent {
   revision: number;
   at: string;
   actor: string;
-  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore' | 'merge' | 'unmerge';
+  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore' | 'merge' | 'unmerge' | 'exam_update' | 'reorder';
   submissionId?: string;
   candidateId?: string;
   questionId?: string;
@@ -258,6 +263,8 @@ export interface ArtifactSet {
   /** Result timestamp each candidate PDF was drawn from, so unchanged PDFs are reused. */
   candidatePdfStamps: Record<string, string>;
   /** Each student's separate marking report (PDF), and the result stamp it was built from. */
+  /** Where each student's marks ended up on the marked paper, and the reason for any that are only on the summary page. */
+  placement?: Record<string, { placed: number; summaryOnly: string[]; reasons: Array<{ question: string; reason: string }> }>;
   candidateReports?: Record<string, string>;
   candidateReportStamps?: Record<string, string>;
   problems: string[];

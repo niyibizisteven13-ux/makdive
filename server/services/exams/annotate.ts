@@ -18,6 +18,7 @@ import { effectiveMarks, openFlags } from './results.js';
  * pages are appended. Answers that cannot be located reliably are reported on the summary page only.
  */
 
+const INKS = { red: rgb(0.84, 0.11, 0.09), green: rgb(0.09, 0.55, 0.24), blue: rgb(0.1, 0.25, 0.75), black: rgb(0.12, 0.12, 0.14), orange: rgb(0.93, 0.42, 0.0) } as const;
 const YELLOW = rgb(1, 0.86, 0.2), GREEN = rgb(0.09, 0.55, 0.24), RED = rgb(0.84, 0.11, 0.09), AMBER = rgb(0.85, 0.5, 0.0), ORANGE = rgb(0.93, 0.42, 0.0), INK = rgb(0.12, 0.12, 0.14), GREY = rgb(0.45, 0.45, 0.5);
 
 /** Standard PDF fonts only cover WinAnsi; replace other characters with readable ASCII. */
@@ -112,11 +113,11 @@ async function sourcePages(original: Buffer, fileName: string, maxPages: number,
   return { doc: await imagesToPdf(pages.map((p) => p.image), level), rebuilt: true };
 }
 
-function drawSymbol(page: PDFPage, kind: MarkSymbol | 'review', x: number, y: number, size: number, rot: number) {
+function drawSymbol(page: PDFPage, kind: MarkSymbol | 'review', x: number, y: number, size: number, rot: number, ink = RED) {
   // Draws in a local, upright frame at (x, y) = bottom-left, rotated with the page so the mark reads correctly.
   const a = (rot * Math.PI) / 180;
   const P = (u: number, v: number) => ({ x: x + u * Math.cos(a) - v * Math.sin(a), y: y + u * Math.sin(a) + v * Math.cos(a) });
-  const line = (u1: number, v1: number, u2: number, v2: number, color = RED) => page.drawLine({ start: P(u1, v1), end: P(u2, v2), thickness: Math.max(1.4, size / 8), color, lineCap: LineCapStyle.Round });
+  const line = (u1: number, v1: number, u2: number, v2: number, color = ink) => page.drawLine({ start: P(u1, v1), end: P(u2, v2), thickness: Math.max(1.4, size / 8), color, lineCap: LineCapStyle.Round });
   const s = size;
   if (kind === 'tick' || kind === 'half') {
     line(0, s * 0.45, s * 0.35, s * 0.08);
@@ -165,9 +166,9 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
   // Words written on the paper (notes and corrections) use a handwriting face so they read as pen-written; the plain font is the fallback.
   let pen: PDFFont = italic; let penScale = 1;
   try { out.registerFontkit(fontkit); pen = await out.embedFont(Buffer.from(PEN_FONT_TTF_BASE64, 'base64'), { subset: true }); penScale = 1.3; } catch { pen = italic; penScale = 1; }
-  const writeWords = (page: PDFPage, text: string, o: { x: number; y: number; size: number; rotate: ReturnType<typeof degrees> }) => {
-    try { page.drawText(text, { ...o, size: Math.min(20, o.size * penScale), font: pen, color: RED }); }
-    catch { page.drawText(pdfSafe(text), { ...o, font: italic, color: RED }); }
+  const writeWords = (page: PDFPage, text: string, o: { x: number; y: number; size: number; rotate: ReturnType<typeof degrees> }, ink = RED) => {
+    try { page.drawText(text, { ...o, size: Math.min(20, o.size * penScale), font: pen, color: ink }); }
+    catch { page.drawText(pdfSafe(text), { ...o, font: italic, color: ink }); }
   };
   const pages = out.getPages();
   const layout = computeLayout(input.doc, input.result, input.summary);
@@ -210,20 +211,20 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
       for (let i = 0; i < n; i++) {
         const p = at(it.fx + (it.w * i) / n, it.fy + (i % 2 ? 0.0012 : 0));
         const q = at(it.fx + (it.w * (i + 1)) / n, it.fy + ((i + 1) % 2 ? 0.0012 : 0));
-        page.drawLine({ start: p, end: q, thickness: 1.1, color: RED, lineCap: LineCapStyle.Round });
+        page.drawLine({ start: p, end: q, thickness: 1.1, color: it.colour ? INKS[it.colour] : RED, lineCap: LineCapStyle.Round });
       }
     } else if (it.kind === 'circle') {
-      page.drawEllipse({ ...at(it.fx + it.w / 2, it.fy + it.h / 2), xScale: Math.max(6, (it.w / 2) * vs.width), yScale: Math.max(5, (it.h / 2) * vs.height), borderColor: RED, borderWidth: 1.4, rotate: degrees(rot) });
+      page.drawEllipse({ ...at(it.fx + it.w / 2, it.fy + it.h / 2), xScale: Math.max(6, (it.w / 2) * vs.width), yScale: Math.max(5, (it.h / 2) * vs.height), borderColor: it.colour ? INKS[it.colour] : RED, borderWidth: 1.4, rotate: degrees(rot) });
     } else if (it.kind === 'box' || it.kind === 'highlight') {
       const r = { ...at(it.fx, it.fy + it.h), width: it.w * vs.width, height: it.h * vs.height, rotate: degrees(rot) };
-      if (it.kind === 'box') page.drawRectangle({ ...r, borderColor: RED, borderWidth: 1.4 });
+      if (it.kind === 'box') page.drawRectangle({ ...r, borderColor: it.colour ? INKS[it.colour] : RED, borderWidth: 1.4 });
       else page.drawRectangle({ ...r, color: YELLOW, opacity: 0.35 });
     } else if (it.kind === 'note') {
       const fs = Math.min(14, Math.max(8, (NOTE_CHAR / 0.5) * vs.width));
-      writeWords(page, pdfSafe(it.text ?? ''), { ...at(it.fx, it.fy + (fs * 0.35) / vs.height), size: fs, rotate: degrees(rot) });
+      writeWords(page, pdfSafe(it.text ?? ''), { ...at(it.fx, it.fy + (fs * 0.35) / vs.height), size: fs, rotate: degrees(rot) }, it.colour ? INKS[it.colour] : RED);
     } else if (it.kind === 'stamp') {
       const size = Math.min(18, Math.max(8, SYMBOL * vs.width));
-      for (const sym of it.symbols ?? []) drawSymbol(page, sym, at(it.fx, it.fy + size / vs.height).x, at(it.fx, it.fy + size / vs.height).y, size, rot);
+      for (const sym of it.symbols ?? []) drawSymbol(page, sym, at(it.fx, it.fy + size / vs.height).x, at(it.fx, it.fy + size / vs.height).y, size, rot, it.colour ? INKS[it.colour] : RED);
     } else if (it.kind === 'correction' && input.corrections !== false) {
       const fs = Math.min(14, Math.max(8, (NOTE_CHAR / 0.5) * vs.width));
       const origin = at(it.fx, it.fy + (fs * 0.35) / vs.height);

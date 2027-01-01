@@ -9,7 +9,7 @@ import express from 'express';
 import sharp from 'sharp';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'share-'));
-for (const k of ['EXAMS_DIR', 'DOCUMENTS_DIR', 'RECORDS_DIR', 'RECORD_FILES_DIR', 'NOTEBOOKS_DIR', 'FILES_DIR', 'FILE_STORE_DIR', 'JOBS_DIR', 'ASSESSMENTS_DIR', 'COURSES_DIR', 'ACCOUNT_DIR', 'SHARES_DIR']) process.env[k] = path.join(tmp, k.toLowerCase());
+for (const k of ['EXAMS_DIR', 'DOCUMENTS_DIR', 'RECORDS_DIR', 'RECORD_FILES_DIR', 'NOTEBOOKS_DIR', 'FILES_DIR', 'FILE_STORE_DIR', 'JOBS_DIR', 'ASSESSMENTS_DIR', 'COURSES_DIR', 'ACCOUNT_DIR', 'SHARES_DIR', 'SKILLS_DIR', 'CAPABILITY_REQUESTS_DIR', 'CORRECTIONS_DIR']) process.env[k] = path.join(tmp, k.toLowerCase());
 process.env.FILE_URL_SECRET = 'f'.repeat(40); process.env.APP_BASE_URL = 'https://makdive.example.org';
 const { externalMarking: ext, examStore, examService, records, shares } = await import('../server/runtime.ts') as any;
 const { createMcpHandler } = await import('../server/services/mcp/protocol.ts');
@@ -40,7 +40,7 @@ test.before(async () => {
 });
 
 
-const tools = [...examTools(ext), ...paperTools({ paperView, adjust: paperAdjust, rebuild: paperRebuild }), ...platformTools(platformDeps), ...workflowTools(workflowDeps)];
+const { buildToolset } = await import('../server/toolset.ts'); const tools = buildToolset('https://makdive.example.org') as any[];
 const handle = createMcpHandler(tools, { name: 'makdive', version: 't', instructions: CONNECTOR_INSTRUCTIONS }, skillPrompts);
 const who = { userId: U, scopes: new Set([SCOPE_EXAMS_MARK]) };
 const rpc = async (method: string, params?: unknown, principal = who) => (await handle({ jsonrpc: '2.0', id: 1, method, params }, principal) as any).body.result;

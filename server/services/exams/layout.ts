@@ -2,6 +2,7 @@ import type { DocumentResult } from '../documents/pipeline.js';
 import { preDeskewSize, processedToViewed } from './pdfGeometry.js';
 import type { CandidateResult, MarkConfidence, PenStyle, QuestionResult } from './types.js';
 import { effectiveMarks, openFlags } from './results.js';
+import type { PenColour } from './types.js';
 
 /**
  * Where the red marks go on a candidate's own pages. Shared by the marked PDF and the teacher's review
@@ -31,6 +32,8 @@ export interface LayoutItem {
   kind: 'mark' | 'correction' | 'total' | 'note' | 'stamp' | PenStyle;
   /** True for the teacher's own pen marks (removable rather than hidden). */
   own?: boolean;
+  /** Ink colour chosen for a pen mark; red when not set. */
+  colour?: PenColour;
   questionId?: string;
   number?: string;
   page: number;
@@ -244,6 +247,7 @@ export function computeLayout(doc: DocumentResult, result: CandidateResult, tota
     else if (m.kind === 'note') items.push({ ...common, kind: 'note', fx: m.x0, fy: m.y0, w: (m.text ?? '').length * NOTE_CHAR, h: 0.024 / (aspectOf.get(m.page) ?? 1.414), text: m.text ?? '' });
     else if (m.kind === 'underline') items.push({ ...common, kind: 'underline', fx: box.fx, fy: box.fy + box.h, w: Math.max(0.01, box.w), h: 0.004 });
     else items.push({ ...common, kind: m.kind, ...box });
+    if (m.colour) items[items.length - 1].colour = m.colour;
   }
 
   // Teacher adjustments win.
@@ -260,4 +264,42 @@ export function computeLayout(doc: DocumentResult, result: CandidateResult, tota
     it.auto = false;
   }
   return { pages, items };
+}
+
+// ── Page geometry for AI apps: where the writing is, in the page as displayed ────────────────────────────────────────────────────────────────────────
+export interface PageBox { x0: number; y0: number; x1: number; y1: number }
+export interface GeoElement { id: string; box: PageBox; usable: boolean; type: string; text: string; latex: string | null; crossedOut: boolean; uncertain: boolean; handwritten: boolean }
+export interface PageGeometry { page: number; aspect: number; reliable: boolean; elements: GeoElement[] }
+
+/** Every element's box as fractions of the page as displayed (upright, not deskewed), origin top-left: the same space as pen marks and the page image given to an AI app. */
+export function elementBoxes(doc: DocumentResult): PageGeometry[] {
+  return doc.pages.map((p) => {
+    const size = p.source === 'recognition' ? preDeskewSize({ width: p.width, height: p.height, deskewDegrees: p.deskewDegrees }) : { width: p.width, height: p.height };
+    const g = { width: p.width, height: p.height, deskewDegrees: p.deskewDegrees };
+    const elements: GeoElement[] = p.elements.map((e) => {
+      const r = e.region;
+      const pts = p.source === 'recognition' ? [[r.x0, r.y0], [r.x1, r.y0], [r.x0, r.y1], [r.x1, r.y1]].map(([x, y]) => processedToViewed(x, y, g)) : [{ fx: r.x0 / 1000, fy: r.y0 / 1000 }, { fx: r.x1 / 1000, fy: r.y1 / 1000 }];
+      const box = { x0: clamp01(Math.min(...pts.map((q) => q.fx))), y0: clamp01(Math.min(...pts.map((q) => q.fy))), x1: clamp01(Math.max(...pts.map((q) => q.fx))), y1: clamp01(Math.max(...pts.map((q) => q.fy))) };
+      return { id: e.id, box, usable: p.source === 'recognition' && e.checks.region === 'ok' && box.x1 > box.x0 && box.y1 > box.y0, type: e.type, text: e.text, latex: e.latex ?? null, crossedOut: !!e.crossedOut, uncertain: e.uncertainty === 'high' || !!e.needsReview, handwritten: !!e.handwritten };
+    });
+    return { page: p.page, aspect: size.height / Math.max(1, size.width), reliable: p.source === 'recognition', elements };
+  });
+}
+
+const area = (b: PageBox) => Math.max(0, b.x1 - b.x0) * Math.max(0, b.y1 - b.y0);
+export const overlapArea = (a: PageBox, b: PageBox) => area({ x0: Math.max(a.x0, b.x0), y0: Math.max(a.y0, b.y0), x1: Math.min(a.x1, b.x1), y1: Math.min(a.y1, b.y1) });
+export const boxArea = area;
+
+/** Where a mark can go without touching handwriting: the margins, the bands above and below the writing, and the gaps between lines. Largest first. */
+export function freeSpace(writing: PageBox[]): Array<{ where: 'right_margin' | 'left_margin' | 'top' | 'bottom' | 'between_lines'; box: PageBox }> {
+  const out: Array<{ where: 'right_margin' | 'left_margin' | 'top' | 'bottom' | 'between_lines'; box: PageBox }> = [];
+  if (!writing.length) return [{ where: 'right_margin', box: { x0: 0.6, y0: 0.02, x1: 0.985, y1: 0.98 } }];
+  const minX = Math.min(...writing.map((b) => b.x0)), maxX = Math.max(...writing.map((b) => b.x1)), minY = Math.min(...writing.map((b) => b.y0)), maxY = Math.max(...writing.map((b) => b.y1));
+  if (0.985 - (maxX + 0.012) >= 0.05) out.push({ where: 'right_margin', box: { x0: maxX + 0.012, y0: 0.01, x1: 0.985, y1: 0.99 } });
+  if (minX - 0.012 - 0.012 >= 0.05) out.push({ where: 'left_margin', box: { x0: 0.012, y0: 0.01, x1: minX - 0.012, y1: 0.99 } });
+  if (minY - 0.01 >= 0.04) out.push({ where: 'top', box: { x0: 0.012, y0: 0.008, x1: 0.988, y1: minY - 0.01 } });
+  if (0.992 - (maxY + 0.01) >= 0.04) out.push({ where: 'bottom', box: { x0: 0.012, y0: maxY + 0.01, x1: 0.988, y1: 0.992 } });
+  const rows = [...writing].sort((a, b) => a.y0 - b.y0); let reach = rows[0].y1;
+  for (const b of rows.slice(1)) { if (b.y0 - reach >= 0.03) out.push({ where: 'between_lines', box: { x0: minX, y0: reach + 0.004, x1: maxX, y1: b.y0 - 0.004 } }); reach = Math.max(reach, b.y1); }
+  return out.sort((a, b) => area(b.box) - area(a.box)).slice(0, 14);
 }

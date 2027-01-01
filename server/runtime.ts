@@ -26,6 +26,7 @@ import { createAutoPipeline } from './services/autoPipeline.js';
 import { createAccount, type AccountRecord } from './services/account.js';
 import { createShares, type ShareRecord } from './services/shares.js';
 import type { CorrectionRecord } from './services/exams/corrections.js';
+import type { SkillRecord, RequestRecord } from './services/mcp/skillTools.js';
 import { createPaperView } from './services/paperView.js';
 import { currentSummaries } from './services/exams/results.js';
 
@@ -95,6 +96,27 @@ export const paperAdjust = async (u: string, examId: string, reg: string, questi
   const r = await examService.overrideMark(u, examId, { submission: reg, question }, { marks, reason });
   const sub = examService.findSub(r.exam, reg); const s = currentSummaries(r.exam).summaries.find((x) => x.submissionId === sub?.id);
   return { question: r.question, before: r.before, after: r.after, total: s?.total ?? null, maxTotal: s?.maxTotal ?? null, note: r.rubricConflict ?? null };
+};
+export const visualDeps = {
+  allowed: async (u: string, examId: string) => { const e = await examStore.get(examId, u); if (!e) throw Object.assign(new Error('No such examination.'), { status: 404 }); if (e.archivedAt) throw Object.assign(new Error('This examination is archived and read-only.'), { status: 409 }); if (!e.externalAi?.enabled) throw Object.assign(new Error('Marking with your own AI is not switched on for this examination. Ask the lecturer to switch it on in Makdive (Connect).'), { status: 403 }); },
+  regions: (u: string, e: string, r: string, p: number) => examService.detectRegions(u, e, r, p), annotate: (u: string, e: string, r: string, i: { annotations?: unknown[]; remove?: string[]; dryRun?: boolean }) => examService.placeAnnotations(u, e, r, i as never),
+  preview: (u: string, e: string, r: string, p: number) => examService.previewAnnotatedPage(u, e, r, p) as never, explain: (u: string, e: string, r?: string) => examService.explainAnnotations(u, e, r),
+};
+/** Skills the AI app saved for a lecturer (chains of existing tools) and the capabilities it asked for. Kept two years. */
+export const skillStore = new OwnedRecordStore<SkillRecord>(process.env.SKILLS_DIR ?? './data/skills', 2 * 365 * 24 * 60 * 60 * 1000);
+export const capabilityRequestStore = new OwnedRecordStore<RequestRecord>(process.env.CAPABILITY_REQUESTS_DIR ?? './data/capability-requests', 2 * 365 * 24 * 60 * 60 * 1000);
+export const ecosystemDeps = {
+  consent: (u: string, e: string) => visualDeps.allowed(u, e),
+  examDetails: (u: string, e: string) => examService.examDetails(u, e), updateExam: (u: string, e: string, p: { title?: string; course?: string; passPercent?: number; idLabel?: string }) => examService.updateExam(u, e, p),
+  validateScheme: (u: string, e: string) => examService.validateSchemeOf(u, e), scriptDetails: (u: string, e: string, r: string) => examService.scriptDetails(u, e, r), duplicates: (u: string, e: string) => examService.detectDuplicates(u, e),
+  reorder: (u: string, e: string, r: string, order: number[]) => examService.reorderScriptPages(u, e, r, order),
+  links: async (u: string, e: string, r: string) => { const x = await examService.documentLinks(u, e, r); const abs = (l: string | null) => (l ? `${publicUrl()}${l}` : null); return { ...x, original: abs(x.original), markedPaper: abs(x.markedPaper), markingReport: abs(x.markingReport) }; },
+  enhanced: (u: string, e: string, r: string, p: number) => examService.enhancedPage(u, e, r, p) as never, checkScript: (u: string, e: string, r: string) => examService.checkScript(u, e, r),
+  history: (u: string, e: string, r?: string, limit?: number) => examService.approvalHistory(u, e, r, limit), audit: (u: string, e: string, limit?: number) => examService.auditReport(u, e, limit), errors: (u: string, e: string) => examService.processingErrors(u, e),
+  integrity: (u: string, e: string) => examService.recordIntegrity(u, e),
+  recordCheck: async (u: string, e: string, reg: string) => { try { const r = await records.student(u, reg); const en = r.entries.find((x) => x.examId === e); return en ? { inRecords: true, total: en.total, hasOriginal: en.hasOriginal, hasMarked: en.hasMarked, hasReport: en.hasReport } : { inRecords: false }; } catch { return { inRecords: false }; } },
+  scripts: async (u: string, e: string) => { const ex = await examService.load(u, e); const list = examService.summaries(ex).list; return ex.submissions.map((s) => { const x = list.find((y) => y.submissionId === s.id); return { registrationNumber: s.candidateId, total: x ? x.total : null, marked: !!ex.results[s.id] }; }); },
+  remark: (u: string, e: string, r: string, q: string[] | null, reason: string) => examService.requestRemark(u, e, r, q, reason), cancel: (u: string, e: string) => examService.cancelMarking(u, e),
 };
 export const platformDeps = {
   records, shares,

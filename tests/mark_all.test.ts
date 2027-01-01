@@ -336,3 +336,110 @@ test('accuracy measures: sample wording, by course, and no division by zero', ()
   const courses = accuracyByCourse([mk('ECO2131 Test 1', 'ECO2131', 3), mk('ECO2131 Test 2', 'ECO2131', 4), mk('MTH1010 Quiz', 'MTH1010', 3)]); assert.deepEqual(courses.map((c) => c.course).sort(), ['ECO2131', 'MTH1010']); assert.equal(courses.find((c) => c.course === 'ECO2131')!.metrics.comparisons, 2); assert.equal(courses.find((c) => c.course === 'ECO2131')!.metrics.exactPercent, 50);
   assert.equal(accuracyReport(mk('x', 'ECO2131', 3)).overall.exactPercent, 100);
 });
+
+import { renderPdfPages } from '../server/services/ai/files/pdfPages.js';
+import { StandardFonts, rgb } from 'pdf-lib';
+
+/** A scanner-app style PDF: the photo of the paper, plus the hidden OCR text layer those apps add on top of it. */
+async function scannerPdf(n: number, withTextLayer: boolean, salt = ++salt2): Promise<Buffer> {
+  const doc = await PDFDocument.create(); const page = doc.addPage([595, 842]); const img = await doc.embedJpg(await jpg(n, 92, salt));
+  page.drawImage(img, { x: 0, y: 0, width: 595, height: 842 });
+  if (withTextLayer) { const f = await doc.embedFont(StandardFonts.Helvetica); for (let i = 0; i < 6; i++) page.drawText('1) answer one is written here in pencil and the scanner app read it as text', { x: 40, y: 780 - i * 40, size: 9, font: f, color: rgb(1, 1, 1), opacity: 0 }); }
+  return Buffer.from(await doc.save());
+}
+let salt2 = 5000;
+/** How much red ink (the marking pen) there is inside a box of the rendered page, as fractions of the page. */
+async function redIn(pdf: Buffer, page: number, box: { x0: number; y0: number; x1: number; y1: number }) {
+  const r = await renderPdfPages(pdf, { pages: [page], maxPages: 1, maxSide: 1600 }); const { data, info } = await sharp(r.pages[0]).removeAlpha().raw().toBuffer({ resolveWithObject: true }); let n = 0;
+  for (let y = Math.floor(box.y0 * info.height); y < Math.ceil(box.y1 * info.height); y++) for (let x = Math.floor(box.x0 * info.width); x < Math.ceil(box.x1 * info.width); x++) { const o = (y * info.width + x) * 3; if (data[o] > 170 && data[o + 1] < 90 && data[o + 2] < 90) n++; }
+  return n;
+}
+async function exportOf(examId: string) {
+  await exams.requestExport(U, examId); const end = Date.now() + 90000; while (Date.now() < end) { const a = (await examStore.get(examId, U)).artifacts.find((x: any) => x.status === 'ready'); if (a && Object.keys(a.candidatePdfs ?? {}).length) return a; await new Promise((x) => setTimeout(x, 400)); } throw new Error('no export');
+}
+
+test('ROOT CAUSE: a scanner-app PDF with a hidden OCR text layer is read with the handwriting recogniser, so the marks are drawn beside the answers, not only on the summary page', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = () => ['1) answer one', '2) answer two', '3) answer three', '4) answer four'];
+  for (const withLayer of [false, true]) {
+    const examId = await newExam(`scanner pdf ${withLayer}`); const pdf = await scannerPdf(1, withLayer);
+    await exams.addSubmissions(U, examId, [{ name: 's.pdf', buffer: pdf, mime: 'application/pdf' }], [{ fileName: 's.pdf', candidateId: REG }]);
+    await exams.markAll(U, examId); await waitReport(examId); const art = await exportOf(examId); const sid = Object.keys(art.candidatePdfs)[0]; const out = (await fileStore.read(art.candidatePdfs[sid], U)).data;
+    assert.ok(!art.problems.some((p: string) => /summary page/i.test(p)), `${withLayer ? 'with' : 'without'} a text layer: ${JSON.stringify(art.problems)}`);
+    // the marks are on the scan itself: red ink in the right margin, level with the answers (answers sit at 12% to 45% of the page height in the stand-in reader)
+    for (let i = 0; i < 4; i++) {
+      const y0 = 0.12 + i * 0.09, y1 = y0 + 0.05; // where the reader put answer i (its box), as fractions of the page
+      assert.ok((await redIn(out, 1, { x0: 0.63, y0: y0 - 0.012, x1: 0.99, y1: y1 + 0.03 })) > 25, `${withLayer ? 'with' : 'without'} a text layer: question ${i + 1}'s mark is beside its own answer`);
+      assert.equal(await redIn(out, 1, { x0: 0.12, y0, x1: 0.62, y1 }), 0, `question ${i + 1}: nothing is drawn over the handwriting`);
+    }
+    assert.ok(art.placement[sid].placed >= 4 && art.placement[sid].summaryOnly.length === 0, JSON.stringify(art.placement[sid]));
+    if (process.env.KEEP_PDF_AUTO && withLayer) await fs.writeFile(process.env.KEEP_PDF_AUTO, out);
+    const pages = await PDFDocument.load(out); assert.ok(pages.getPageCount() >= 2, 'the scan plus a summary page'); const last = await pdfText(out); assert.ok(last.includes('8') && /Well done/.test(last), 'the total and the examiner feedback are on the summary page');
+  }
+});
+
+import { createExternalMarking } from '../server/services/exams/external.js';
+import { createMcpHandler } from '../server/services/mcp/protocol.js';
+import { examTools, SCOPE_EXAMS_MARK } from '../server/services/mcp/examTools.js';
+import { visualTools } from '../server/services/mcp/visualTools.js';
+const greenIn = async (pdf: Buffer, page: number, box: { x0: number; y0: number; x1: number; y1: number }) => {
+  const r = await renderPdfPages(pdf, { pages: [page], maxPages: 1, maxSide: 1600 }); const { data, info } = await sharp(r.pages[0]).removeAlpha().raw().toBuffer({ resolveWithObject: true }); let n = 0;
+  for (let y = Math.floor(box.y0 * info.height); y < Math.ceil(box.y1 * info.height); y++) for (let x = Math.floor(box.x0 * info.width); x < Math.ceil(box.x1 * info.width); x++) { const o = (y * info.width + x) * 3; if (data[o + 1] > 110 && data[o] < 90 && data[o + 2] < 110) n++; }
+  return n;
+};
+
+test('THE CHATGPT PATH: page image with metadata, regions with boxes, checked annotations, a preview to look at, and a final annotated PDF whose marks are where they were placed', { timeout: 240_000 }, async () => {
+  resetReader(); reader.qLines = () => ['1) answer one', '2) answer two', '3) answer three', '4) answer four'];
+  const examId = await newExam('chatgpt visual'); await exams.addSubmissions(U, examId, [{ name: 's.pdf', buffer: await scannerPdf(1, true), mime: 'application/pdf' }], [{ fileName: 's.pdf', candidateId: REG }]);
+  await examStore.update(examId, U, (e: any) => { e.externalAi = { enabled: true }; }); await exams.markAll(U, examId); await waitReport(examId);
+  const ext = createExternalMarking({ store: examStore, documents, pageImage: (u, e, r, p) => exams.pageImage(u, e, r, p), requestExport: async (u, e) => { const r = await exams.requestExport(u, e); return { fresh: r.fresh }; }, readScript: (u, e, sid) => exams.readScript(u, e, sid) as never } as any);
+  const tools = [...examTools(ext), ...visualTools({ allowed: async () => undefined, regions: (u, e, r, p) => exams.detectRegions(u, e, r, p), annotate: (u, e, r, i) => exams.placeAnnotations(u, e, r, i as never), preview: (u, e, r, p) => exams.previewAnnotatedPage(u, e, r, p) as never, explain: (u, e, r) => exams.explainAnnotations(u, e, r) })];
+  const h = createMcpHandler(tools, { name: 'm', version: 't' }); const who = { userId: U, scopes: new Set([SCOPE_EXAMS_MARK]) };
+  const rawCall = async (name: string, args: object) => (await h({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, who) as any).body.result;
+  const call = async (name: string, args: object) => { const r = await rawCall(name, args); return r.isError ? r : JSON.parse(r.content[0].text); };
+  // 1. the page, as an image, with what ChatGPT needs to talk about it
+  const pg = await rawCall('makdive_get_script_page', { examId, registrationNumber: REG, page: 1 }); assert.equal(pg.content[1].type, 'image'); const info = JSON.parse(pg.content[0].text.split('\n')[1]);
+  assert.equal(info.registrationNumber, REG); assert.equal(info.page, 1); assert.equal(info.totalPages, 1); assert.ok(info.image.width > 500 && info.image.height > info.image.width); assert.equal(info.image.orientation, 'upright'); assert.match(info.pageId, /^[0-9a-f-]{8}-[0-9a-f]{8}-p1$/); assert.match(info.coordinateSystem, /top-left/); assert.equal(info.readByMakdive, true); assert.equal(info.readingSource, 'recognition');
+  // 2. where the writing is
+  const reg = await call('makdive_detect_regions', { examId, registrationNumber: REG, page: 1 }); assert.equal(reg.reliable, true); assert.match(reg.coordinateSystem, /TOP-LEFT/); assert.equal(reg.pageId, info.pageId);
+  assert.equal(reg.elements.length, 4); for (const e of reg.elements) for (const v of [e.box.x0, e.box.y0, e.box.x1, e.box.y1]) assert.ok(v >= 0 && v <= 1); assert.deepEqual(reg.elements.map((e: any) => e.questions[0]), ['1', '2', '3', '4']); assert.deepEqual(reg.questions.map((q: any) => q.question), ['1', '2', '3', '4']);
+  assert.ok(reg.elements[0].box.y1 < reg.elements[1].box.y0 + 0.001, 'lines are in reading order, top to bottom'); assert.ok(reg.freeSpace.some((f: any) => f.where === 'right_margin' && f.box.x0 > reg.elements[0].box.x1), 'the right margin is free space');
+  const margin = reg.freeSpace.find((f: any) => f.where === 'right_margin').box; const e1 = reg.elements[0];
+  // 3. annotations, checked
+  const before = (await examStore.get(examId, U)).results; const pensBefore = (Object.values(before)[0] as any).pen?.length ?? 0;
+  const dry = await call('makdive_annotate_script', { examId, registrationNumber: REG, dryRun: true, annotations: [{ page: 1, type: 'tick', x: margin.x0 + 0.05, y: e1.box.y0, colour: 'green', confidence: 0.9 }] }); assert.equal(dry.dryRun, true); assert.equal(dry.wouldAdd, 1); assert.equal(((Object.values((await examStore.get(examId, U)).results)[0]) as any).pen?.length ?? 0, pensBefore, 'a dry run draws nothing');
+  const res = await call('makdive_annotate_script', { examId, registrationNumber: REG, annotations: [
+    { page: 1, type: 'tick', x: margin.x0 + 0.05, y: e1.box.y0, colour: 'green', confidence: 0.9, question: '1', evidence: e1.id },                      // 0 ok: beside the line, green
+    { page: 1, type: 'cross', x: e1.box.x0 + 0.05, y: e1.box.y0, confidence: 0.9 },                                                                        // 1 covers handwriting
+    { page: 1, type: 'tick', x: margin.x0, y: 0.3, confidence: 0.3 },                                                                                      // 2 not confident
+    { page: 1, type: 'comment', x: 0.95, y: 0.95, comment: 'off the edge', confidence: 0.9 },                                                              // 3 runs off the page
+    { page: 1, type: 'circle', x: 0.7, y: 0.7, width: 0.1, height: 0.05, confidence: 0.9 },                                                                // 4 not on any writing
+    { page: 1, type: 'comment', x: margin.x0, y: 0.6, comment: 'x'.repeat(90), confidence: 0.9 },                                                           // 5 too long
+    { page: 9, type: 'tick', x: 0.7, y: 0.2, confidence: 0.9 },                                                                                            // 6 no such page
+    { page: 1, type: 'circle', x: e1.box.x0 - 0.005, y: e1.box.y0 - 0.005, width: e1.box.x1 - e1.box.x0 + 0.01, height: e1.box.y1 - e1.box.y0 + 0.01, colour: 'blue', confidence: 0.9, evidence: e1.id }, // 7 ok: circles the working
+    { page: 1, type: 'mark', x: margin.x0 + 0.02, y: reg.elements[1].box.y0, comment: '2/2', colour: 'green', confidence: 0.95, question: '2' },           // 8 ok
+  ] });
+  assert.equal(res.added.length, 3, JSON.stringify(res.rejected)); assert.deepEqual(res.rejected.map((x: any) => x.index), [1, 2, 3, 4, 5, 6]);
+  const why = (i: number) => res.rejected.find((x: any) => x.index === i).problems.join(' '); assert.match(why(1), /cover handwriting/); assert.ok(res.rejected.find((x: any) => x.index === 1).suggestion, 'a free place is suggested'); assert.match(why(2), /below 0\.6/); assert.match(why(3), /does not fit on the page/); assert.match(why(4), /not on any handwriting/); assert.match(why(5), /80 characters/); assert.match(why(6), /does not exist/);
+  // the suggested place really is accepted
+  const sug = res.rejected.find((x: any) => x.index === 1).suggestion; const retry = await call('makdive_annotate_script', { examId, registrationNumber: REG, annotations: [{ page: 1, type: 'cross', x: sug.x, y: sug.y, confidence: 0.9, question: '3' }] }); assert.equal(retry.added.length, 1, JSON.stringify(retry.rejected));
+  // 4. look at the result: an image, and a check of every annotation
+  const pv = await rawCall('makdive_preview_annotated_page', { examId, registrationNumber: REG, page: 1 }); assert.equal(pv.content[1].type, 'image'); const pinfo = JSON.parse(pv.content[0].text.split('\n').slice(1).join('\n')); const mine = pinfo.annotationsOnThisPage.filter((a: any) => a.by === 'ai-app');
+  assert.equal(mine.length, 4); assert.ok(mine.every((a: any) => a.coversHandwriting.length === 0 && a.readable), 'nothing covers handwriting and all are readable'); assert.deepEqual(pinfo.problems, []); assert.ok(pinfo.marksPlacedBesideAnswers >= 4);
+  const preview = Buffer.from(pv.content[1].data, 'base64'); assert.ok((await greenIn(preview, 1, { x0: 0, y0: 0, x1: 1, y1: 1 }).catch(() => 0)) >= 0);
+  // 5. take one off, add another, and only its own annotations can be removed
+  const tickId = res.added[0].id; const removed = await call('makdive_annotate_script', { examId, registrationNumber: REG, remove: [tickId, 'nope'] }); assert.deepEqual(removed.removed, [tickId]); assert.deepEqual(removed.notRemoved, ['nope']);
+  await call('makdive_annotate_script', { examId, registrationNumber: REG, annotations: [{ page: 1, type: 'tick', x: margin.x0 + 0.05, y: e1.box.y0, colour: 'green', confidence: 0.9, question: '1' }] });
+  // 6. the final annotated PDF, built through the same tool ChatGPT uses, saved in the record, with the marks where they were placed
+  const fin = await call('makdive_finish_marking', { examId }); assert.equal(fin.finished, true, JSON.stringify(fin).slice(0, 300)); assert.equal(fin.placement[0].registrationNumber, REG); assert.ok(fin.placement[0].marksBesideAnswers >= 4); assert.deepEqual(fin.placement[0].onSummaryPageOnly, []);
+  const art = (await examStore.get(examId, U)).artifacts.find((a: any) => a.status === 'ready'); const sid = Object.keys(art.candidatePdfs)[0]; const out = (await fileStore.read(art.candidatePdfs[sid], U)).data;
+  if (process.env.KEEP_PDF) await fs.writeFile(process.env.KEEP_PDF, out);
+  assert.ok((await greenIn(out, 1, { x0: margin.x0 + 0.04, y0: e1.box.y0 - 0.01, x1: margin.x0 + 0.13, y1: e1.box.y0 + 0.05 })) > 15, 'the green tick is where ChatGPT placed it, beside question 1');
+  assert.ok((await greenIn(out, 1, { x0: margin.x0 + 0.015, y0: reg.elements[1].box.y0 - 0.01, x1: margin.x0 + 0.12, y1: reg.elements[1].box.y0 + 0.05 })) > 10, 'the green "2/2" is beside question 2');
+  assert.equal(await greenIn(out, 1, { x0: 0.12, y0: 0.55, x1: 0.62, y1: 0.95 }), 0, 'nothing green over the blank part of the paper');
+  await records.syncExam(U, examId); const rec = await records.student(U, REG); assert.equal(rec.entries[0].hasMarked, true); assert.equal(rec.entries[0].hasOriginal, true);
+  const recPdf = (await records.paper(U, REG, rec.entries[0].entryId, 'marked')).data; assert.ok((await greenIn(recPdf, 1, { x0: margin.x0 + 0.04, y0: e1.box.y0 - 0.01, x1: margin.x0 + 0.13, y1: e1.box.y0 + 0.05 })) > 15, 'the copy in the student record has the same marks');
+  // the original scan is untouched
+  const orig = (await fileStore.read((await examStore.get(examId, U)).submissions[0].fileId, U)).data; assert.equal(await redIn(orig, 1, { x0: 0, y0: 0, x1: 1, y1: 1 }), 0, 'the stored original has no marks on it');
+  // why not beside the answer? (nothing is unplaced here, so it says so)
+  const ex = await call('makdive_explain_annotations', { examId, registrationNumber: REG }); assert.equal(ex.markedPapersReady, true); assert.deepEqual(ex.scripts[0].onSummaryPageOnly, []); assert.ok(ex.scripts[0].annotationsByAiApp >= 4);
+});

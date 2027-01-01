@@ -1,3 +1,4 @@
+process.env.MCP_EXPORT_WAIT_MS = '0'; // the marked papers are drawn by a background job; these tests stub it
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';

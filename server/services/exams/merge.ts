@@ -54,12 +54,12 @@ export interface MergePlan {
 
 const hamming = (a: string, b: string) => { let n = 0; for (let i = 0; i < Math.min(a.length, b.length); i++) { const x = parseInt(a[i], 16) ^ parseInt(b[i], 16); n += [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4][x]; } return n; };
 
-export function planMerge(exam: ExamRecord, ids: string[], isReleased: (r: ExamRecord['results'][string] | undefined) => boolean, isPlaceholder: (s: Submission) => boolean): MergePlan {
+export function planMerge(exam: ExamRecord, ids: string[], isReleased: (r: ExamRecord['results'][string] | undefined) => boolean, isPlaceholder: (s: Submission) => boolean, opts: { allowSingle?: boolean } = {}): MergePlan {
   const blockers: string[] = []; const warnings: string[] = [];
   const subs = ids.map((id) => exam.submissions.find((s) => s.id === id)).filter((s): s is Submission => !!s);
   if (new Set(ids).size !== ids.length) blockers.push('The same script was selected twice.');
   if (subs.length !== ids.length) blockers.push('One of the selected scripts no longer exists.');
-  if (subs.length < 2) blockers.push('Select at least two scripts to merge.');
+  if (subs.length < (opts.allowSingle ? 1 : 2)) blockers.push('Select at least two scripts to merge.');
   for (const s of subs) {
     if (s.fromChat) blockers.push(`${s.candidateId} was marked from photos in a chat and has no stored file to merge.`);
     if (['validating', 'recognizing', 'matching_questions', 'marking', 'verifying', 'generating_artifacts'].includes(s.state)) blockers.push(`${s.candidateId} is being read or marked right now. Wait for it to finish.`);
