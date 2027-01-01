@@ -5,7 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * opens it in the browser and drops the whole folder of scripts there. The link is bound to one lecturer and one
  * exam, expires, and can only add scripts to that exam. It reads nothing and marks nothing.
  */
-export type LinkPurpose = 'upload' | 'live' | 'notebook';
+export type LinkPurpose = 'upload' | 'live' | 'notebook' | 'scan';
 export interface UploadLinkClaims { u: string; e: string; x: number; p: LinkPurpose }
 export const UPLOAD_LINK_TTL_MS = 2 * 60 * 60 * 1000;
 

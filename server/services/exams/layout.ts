@@ -86,7 +86,11 @@ const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 
 export function markWidth(symbols: number, label: string) { return symbols * (SYMBOL + GAP) + SYMBOL * 0.3 + label.length * LABEL_CHAR; }
 
-export function computeLayout(doc: DocumentResult, result: CandidateResult, total: { total: number; maxTotal: number }): CandidateLayout {
+/** Examiner codes for the kind of mark a criterion is: method (M), accuracy (A), answer or independent (B), communication (C). */
+export const CODE_OF_KIND: Record<string, string> = { method: 'M', accuracy: 'A', answer: 'B', communication: 'C' };
+const carriedForward = (c: { reason?: string; note?: string | null }) => /carried forward|\becf\b|follow[- ]?through|\bft\b/i.test(`${c.reason ?? ''} ${c.note ?? ''}`);
+
+export function computeLayout(doc: DocumentResult, result: CandidateResult, total: { total: number; maxTotal: number }, codes?: Record<string, string>): CandidateLayout {
   const pages: LayoutPage[] = doc.pages.map((p) => {
     const size = p.source === 'recognition' ? preDeskewSize({ width: p.width, height: p.height, deskewDegrees: p.deskewDegrees }) : { width: p.width, height: p.height };
     return { page: p.page, aspect: size.height / Math.max(1, size.width), reliable: p.source === 'recognition' };
@@ -227,7 +231,9 @@ export function computeLayout(doc: DocumentResult, result: CandidateResult, tota
         const last = evidence.sort((a, b) => b!.page - a!.page || b!.y1 - a!.y1)[0];
         if (!last) break;
         const h = SYMBOL * 1.25 / (aspectOf.get(last.page) ?? 1.414);
-        const label = `${fmt(c.awardedMarks)}/${fmt(c.maxMarks)}`;
+        const letter = codes?.[c.criterionId];
+        // Examiner's code when asked for (M1, A0, B1, and ECF when the mark follows an earlier error); otherwise awarded/available.
+        const label = letter && Number.isInteger(c.awardedMarks) && c.maxMarks <= 9 ? `${letter}${c.awardedMarks}${c.awardedMarks > 0 && carriedForward(c) ? ' ECF' : ''}` : `${fmt(c.awardedMarks)}/${fmt(c.maxMarks)}`;
         const w = markWidth(1, label), x = last.x1 + 0.015, y = (last.y0 + last.y1) / 2;
         const box = { x0: x, x1: x + w, y0: y - h / 2, y1: y + h / 2 };
         if (!isFree(last.page, box) || steps.some(it => it.page === last.page && overlaps(box, { x0: it.fx, x1: it.fx + it.w, y0: it.fy - it.h / 2, y1: it.fy + it.h / 2 }))) break;

@@ -131,7 +131,7 @@ interface RemarkJobPayload { examId: string; submissionId: string; questionIds: 
 interface ExportJobPayload { examId: string; revision: number }
 interface SchemeJobPayload { examId: string; schemeFileIds: Array<{ fileId: string; name: string }>; questionPaper?: { fileId: string; name: string }; autoMark: boolean; actor: string; /** No official scheme: the AI drafts one for the teacher to confirm. */ draft?: boolean }
 
-export interface UploadFile { name: string; buffer: Buffer; mime?: string; /** Set when this file is one student's part of a class PDF. */ boundary?: import('./types.js').ScriptBoundary }
+export interface UploadFile { name: string; buffer: Buffer; mime?: string; /** Set when this file is one student's part of a class PDF. */ boundary?: import('./types.js').ScriptBoundary; /** Already cropped, straightened and enhanced (by SmartScan): do not straighten it again. */ preProcessed?: boolean }
 export interface CandidateMapping { fileName: string; candidateId: string; candidateName?: string }
 
 const CANDIDATE_IN_NAME = /(?:^|[^a-z0-9])((?:cand(?:idate)?|c|s|std|student)[-_ ]?\d{1,6}|[a-z]{1,3}\d{2,6})(?:[^a-z0-9]|$)/i;
@@ -366,10 +366,10 @@ export function createExamService(deps: ExamDeps) {
       scheme: sv?.scheme ? { status: 'confirmed', version: sv.version, questions: sv.scheme.questions.length, totalMarks: sv.scheme.totalMarks } : draft ? { status: draft.status, version: draft.version, questions: draft.scheme?.questions.length ?? 0, totalMarks: draft.scheme?.totalMarks ?? null } : null,
       registrationNumbers: e.submissions.map((s) => s.candidateId).slice(0, 300),
       counts: { scripts: e.submissions.length, marked: results.length, confirmed: results.filter((r) => r.questions.length && r.questions.every((q) => !!q.confirmed || !!q.override)).length, released: results.filter((r) => isReleased(r)).length, merged: (e.merges ?? []).filter((m) => !m.undoneAt).length },
-      settings: { credit: (e.preferences ?? DEFAULT_PREFERENCES).credit, feedback: (e.preferences ?? DEFAULT_PREFERENCES).feedback, redCorrections: (e.preferences ?? DEFAULT_PREFERENCES).corrections, learnFromCorrections: (e.preferences ?? DEFAULT_PREFERENCES).learn !== false, verification: (e.preferences ?? DEFAULT_PREFERENCES).verification ?? 'standard', scanCleanup: e.scanCleanup ?? 'standard', markWithOwnAi: !!e.externalAi?.enabled, emailNotifications: e.notifications?.email !== false } };
+      settings: { credit: (e.preferences ?? DEFAULT_PREFERENCES).credit, feedback: (e.preferences ?? DEFAULT_PREFERENCES).feedback, redCorrections: (e.preferences ?? DEFAULT_PREFERENCES).corrections, learnFromCorrections: (e.preferences ?? DEFAULT_PREFERENCES).learn !== false, verification: (e.preferences ?? DEFAULT_PREFERENCES).verification ?? 'standard', scanCleanup: e.scanCleanup ?? 'standard', markWithOwnAi: !!e.externalAi?.enabled, emailNotifications: e.notifications?.email !== false, stepMarks: (e.preferences ?? DEFAULT_PREFERENCES).notation ?? 'marks' } };
   }
 
-  async function updateExam(userId: string, examId: string, patch: { title?: string; course?: string; passPercent?: number; idLabel?: string }) {
+  async function updateExam(userId: string, examId: string, patch: { title?: string; course?: string; passPercent?: number; idLabel?: string; notation?: 'marks' | 'codes' }) {
     const exam = await load(userId, examId); assertActive(exam); const change: Record<string, { before: unknown; after: unknown }> = {};
     const title = patch.title?.trim(); const course = patch.course?.trim(); const idLabel = patch.idLabel?.trim();
     if (title !== undefined && (!title || title.length > 200)) throw new ExamInputError('INVALID_REQUEST', 'The title must be 1 to 200 characters.');
@@ -379,6 +379,7 @@ export function createExamService(deps: ExamDeps) {
       if (title !== undefined && title !== e.title) { change.title = { before: e.title, after: title }; e.title = title; }
       if (course !== undefined && course !== (e.course ?? '')) { change.course = { before: e.course ?? null, after: course || null }; if (course) e.course = course.slice(0, 100); else delete e.course; }
       if (idLabel !== undefined && idLabel !== (e.idLabel ?? '')) { change.idLabel = { before: e.idLabel ?? null, after: idLabel || null }; if (idLabel) e.idLabel = idLabel.slice(0, 40); else delete e.idLabel; }
+      if (patch.notation && patch.notation !== (e.preferences ?? DEFAULT_PREFERENCES).notation) { change.notation = { before: (e.preferences ?? DEFAULT_PREFERENCES).notation ?? 'marks', after: patch.notation }; e.preferences = { ...DEFAULT_PREFERENCES, ...(e.preferences ?? {}), notation: patch.notation }; e.resultRevision++; }
       if (patch.passPercent !== undefined && patch.passPercent !== e.passPercent) { change.passPercent = { before: e.passPercent, after: patch.passPercent }; e.passPercent = patch.passPercent; e.resultRevision++; }
       if (Object.keys(change).length) audit(e, { actor: userId, type: 'exam_update', before: Object.fromEntries(Object.entries(change).map(([k, v]) => [k, v.before])), after: Object.fromEntries(Object.entries(change).map(([k, v]) => [k, v.after])) });
     });
@@ -663,7 +664,7 @@ export function createExamService(deps: ExamDeps) {
     const known = new Set(doc.result.pages.flatMap((pg) => pg.elements.map((el) => el.id)));
     const stale = (q: QuestionResult) => !q.mappedElementIds.some((id) => known.has(id)) && !(q.ai?.evidenceElementIds ?? []).some((id) => known.has(id));
     let drawRes = res; if (res.questions.some(stale)) { const m = matchAnswers(doc.result, doc.corrections, scheme); drawRes = { ...res, questions: res.questions.map((q) => (stale(q) ? { ...q, mappedElementIds: m.questions[q.questionId]?.elementIds ?? [], ...(q.ai ? { ai: { ...q.ai, evidenceElementIds: [], criterionResults: q.ai.criterionResults.map((c) => ({ ...c, evidenceElementIds: undefined })) } } : {}) } : q)) }; }
-    const out = await annotateScript({ cleanup: exam.scanCleanup ?? 'standard', original, fileName: sub.fileName, doc: doc.result, result: drawRes, summary: s, scheme, summaryPage: 'auto', meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt: now() }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
+    const out = await annotateScript({ notation: (exam.preferences ?? DEFAULT_PREFERENCES).notation, cleanup: exam.scanCleanup ?? 'standard', original, fileName: sub.fileName, doc: doc.result, result: drawRes, summary: s, scheme, summaryPage: 'auto', meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt: now() }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
     const r = await renderPdfPages(out.pdf, { pages: [page], maxPages: 1, maxSide: 1600 }); if (!r.pages[0]) throw new ExamInputError('UNKNOWN_PAGE', 'That page could not be drawn.', 404);
     const geo = elementBoxes(doc.result).find((g) => g.page === page); const writing = (geo?.elements ?? []).filter((e) => e.usable && !e.crossedOut);
     const pens = (res.pen ?? []).filter((m) => m.page === page).map((m) => { const box: PageBox = { x0: Math.min(m.x0, m.x1), y0: Math.min(m.y0, m.y1), x1: m.kind === 'tick' || m.kind === 'cross' ? m.x0 + SYMBOL : m.kind === 'note' ? m.x0 + (m.text ?? '').length * NOTE_CHAR : Math.max(m.x0, m.x1), y1: Math.max(m.y0, m.y1) + (m.kind === 'note' ? 0.02 : 0) }; const covering = m.kind === 'tick' || m.kind === 'cross' || m.kind === 'note'; const over = covering ? writing.filter((e) => overlapArea(e.box, box) > 0.08 * Math.max(1e-6, boxArea(box))).map((e) => e.id) : []; return { id: m.id, type: m.kind, by: m.by, box, ...(m.question ? { question: m.question } : {}), coversHandwriting: over, readable: box.x1 <= 1 && box.y1 <= 1 && (m.kind !== 'note' || (m.text ?? '').length <= 80) }; });
@@ -885,7 +886,7 @@ export function createExamService(deps: ExamDeps) {
         const hash = sha256((typedOriginal ?? f).buffer);
         // A phone photo taken at an angle is straightened before anything reads it, so reading, marking and the drawn marks all share one flat page. The photo as sent is kept.
         let straightened: { original: Buffer; note: string } | null = null;
-        if (!typedOriginal && info.mime.startsWith('image/')) { const fx = await correctPerspective(f.buffer).catch(() => null); if (fx?.applied) { straightened = { original: f.buffer, note: fx.reason }; f = { ...f, buffer: fx.image, mime: 'image/jpeg' }; info.mime = 'image/jpeg'; } }
+        if (!typedOriginal && !f.preProcessed && info.mime.startsWith('image/')) { const fx = await correctPerspective(f.buffer).catch(() => null); if (fx?.applied) { straightened = { original: f.buffer, note: fx.reason }; f = { ...f, buffer: fx.image, mime: 'image/jpeg' }; info.mime = 'image/jpeg'; } }
         if (hashes.has(hash)) throw new ExamInputError('DUPLICATE', `${f.name} is identical to the script of ${hashes.get(hash)}.`, 409);
         const m = byFile.get(f.name.toLowerCase());
         let candidateId = explicit.get(typedOriginal ?? f) ?? undefined;
@@ -1668,7 +1669,7 @@ export function createExamService(deps: ExamDeps) {
               await mutate(userId, examId, (e) => { const r = e.results[sub.id]; if (r) r.questions = r.questions.map((q) => (q.mappedElementIds.length ? q : { ...q, mappedElementIds: m.questions[q.questionId]?.elementIds ?? [] })); }).catch(() => undefined);
             }
           }
-          const draw = () => annotateScript({ cleanup: exam.scanCleanup ?? 'standard', original, fileName: sub.fileName, doc: doc.result, result: drawRes, summary: s, scheme, summaryPage: 'always', meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
+          const draw = () => annotateScript({ notation: (exam.preferences ?? DEFAULT_PREFERENCES).notation, cleanup: exam.scanCleanup ?? 'standard', original, fileName: sub.fileName, doc: doc.result, result: drawRes, summary: s, scheme, summaryPage: 'always', meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
           // Reopen, render and match the PDF to the stored marks before anyone can download it; one redraw on failure.
           let out = await draw();
           const expect = { candidateId: s.candidateId, revision: exam.resultRevision, sourcePages: out.sourcePages, total: s.total, maxTotal: s.maxTotal, placedMarks: out.placed };
@@ -1735,8 +1736,9 @@ export function createExamService(deps: ExamDeps) {
     }
     set.status = 'ready';
     await mutate(userId, examId, (e) => {
+      // Newest first by the marks they show, not by who finished drawing last: a slow export of older marks must never be taken for the latest.
       e.artifacts.unshift(set);
-      e.artifacts = e.artifacts.slice(0, 10);
+      e.artifacts = e.artifacts.map((x, i) => ({ x, i })).sort((p, q) => q.x.resultRevision - p.x.resultRevision || (q.x.renderVersion ?? 0) - (p.x.renderVersion ?? 0) || p.i - q.i).map((y) => y.x).slice(0, 10);
       audit(e, { actor: userId, type: 'export', after: { artifactId: set.id, resultRevision: set.resultRevision } });
     });
     return set;

@@ -67,10 +67,10 @@ export async function expandArchives(files: UploadFile[]): Promise<UploadFile[]>
 }
 
 /** Page photos → one PDF (A4-ish, each photo fitted to its own page). */
-export async function imagesToPdf(images: Buffer[]): Promise<Buffer> {
+export async function imagesToPdf(images: Buffer[], o: { correct?: boolean } = {}): Promise<Buffer> {
   const doc = await PDFDocument.create();
   for (const raw of images) {
-    const img = (await correctPerspective(raw).catch(() => null))?.image ?? raw;
+    const img = o.correct === false ? raw : (await correctPerspective(raw).catch(() => null))?.image ?? raw;
     const jpg = await sharp(img, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width: 2400, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
     const meta = await sharp(jpg).metadata();
     const w = meta.width ?? 1240, h = meta.height ?? 1754;

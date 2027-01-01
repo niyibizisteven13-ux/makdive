@@ -45,3 +45,13 @@ test('a completely full page still reports the mark as unplaced (the summary pag
   const rows = Array.from({ length: 63 }, (_, i) => el(`r${i}`, i * 16 - 1, i * 16 + 16, 0, 1000)); const d = doc(rows);
   const l = computeLayout(d, res([q('1', ['r10'], 2)]), { total: 2, maxTotal: 2 }); const m = (l.items.filter((i) => i.kind === 'mark') as any[])[0]; assert.equal(m.placed, false);
 });
+
+test('examiner codes: step marks read M1 / A0 / B1 from the kind of each criterion, with ECF when a mark follows an earlier error; plain marks stay the default', () => {
+  const d = doc([el('w1', 100, 130), el('w2', 160, 190), el('w3', 220, 250)]);
+  const qq: any = q('1', ['w1', 'w2', 'w3'], 2, 3); qq.ai.criterionResults = [
+    { criterionId: 'C1', awardedMarks: 1, maxMarks: 1, reason: 'Correct method.', evidenceElementIds: ['w1'] },
+    { criterionId: 'C2', awardedMarks: 0, maxMarks: 1, reason: 'Arithmetic slip.', evidenceElementIds: ['w2'] },
+    { criterionId: 'C3', awardedMarks: 1, maxMarks: 1, reason: 'Follows from the earlier error (error carried forward).', evidenceElementIds: ['w3'] }];
+  const codes = { C1: 'M', C2: 'A', C3: 'A' }; const coded = computeLayout(d, res([qq]), { total: 2, maxTotal: 3 }, codes).items.filter((i) => i.id.includes(':criterion:')).map((i) => i.label);
+  assert.deepEqual(coded, ['M1', 'A0', 'A1 ECF']); const plain = computeLayout(d, res([qq]), { total: 2, maxTotal: 3 }).items.filter((i) => i.id.includes(':criterion:')).map((i) => i.label); assert.deepEqual(plain, ['1/1', '0/1', '1/1']);
+});

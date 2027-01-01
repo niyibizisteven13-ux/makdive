@@ -14,7 +14,8 @@ import logger from './utils/logger.js';
 import { contentSecurityPolicy } from './utils/csp.js';
 import { cookieParser } from './utils/cookies.js';
 import { fileJobQueue } from './ai.js';
-import { startRuntime } from './runtime.js';
+import { startRuntime, scanService, examStore } from './runtime.js';
+import { createScanRouter } from './routes/scanRoutes.js';
 import { buildToolset, toolsetVersion } from './toolset.js';
 import { shutdownOcr } from './services/documents/ocr.js';
 import { generalLimiter } from '../production/rateLimiter.js';
@@ -93,6 +94,7 @@ app.use('/api', generalLimiter);
 // Sign-in, examinations, notebooks.
 app.use('/api/auth', authRoutes);
 app.use(createUploadLinkRouter());
+app.use(createScanRouter(scanService, async (u, e) => (await examStore.get(e, u))?.title ?? 'Examination'));
 app.use(createMakdiveSiteRouter());
 app.use('/api/exams', requireAuth, examsRouter);
 app.use('/api/notebooks', requireAuth, notebooksRouter);

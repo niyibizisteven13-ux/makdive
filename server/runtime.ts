@@ -30,6 +30,7 @@ import { createAccount, type AccountRecord } from './services/account.js';
 import { createShares, type ShareRecord } from './services/shares.js';
 import type { CorrectionRecord } from './services/exams/corrections.js';
 import type { SkillRecord, RequestRecord } from './services/mcp/skillTools.js';
+import { createScanService, type ScanSession } from './services/scan/sessions.js';
 import { createPaperView } from './services/paperView.js';
 import { currentSummaries } from './services/exams/results.js';
 
@@ -109,12 +110,15 @@ export const visualDeps = {
   preview: (u: string, e: string, r: string, p: number) => examService.previewAnnotatedPage(u, e, r, p) as never, explain: (u: string, e: string, r?: string) => examService.explainAnnotations(u, e, r),
   lines: (u: string, e: string, r: string, p: number) => examService.pageLines(u, e, r, p) as never, readPage: (u: string, e: string, r: string, p: number, i: { lines: Array<{ id: string; text: string; latex?: string; question?: string; crossedOut?: boolean; unclear?: boolean }>; pageNote?: string }) => examService.submitPageReading(u, e, r, p, i),
 };
+/** SmartScan: scripts being photographed, kept on the server from the first page so nothing is lost if a phone drops off or a page is refreshed (unsaved scans kept seven days). */
+export const scanStore = new OwnedRecordStore<ScanSession>(process.env.SCAN_DIR ?? './data/scans', 7 * 24 * 60 * 60 * 1000);
+export const scanService = createScanService({ fileStore, queue: fileJobQueue, store: scanStore, exams: examStore, addSubmissions: (u, e, f, m) => examService.addSubmissions(u, e, f as never, m) as never });
 /** Skills the AI app saved for a lecturer (chains of existing tools) and the capabilities it asked for. Kept two years. */
 export const skillStore = new OwnedRecordStore<SkillRecord>(process.env.SKILLS_DIR ?? './data/skills', 2 * 365 * 24 * 60 * 60 * 1000);
 export const capabilityRequestStore = new OwnedRecordStore<RequestRecord>(process.env.CAPABILITY_REQUESTS_DIR ?? './data/capability-requests', 2 * 365 * 24 * 60 * 60 * 1000);
 export const ecosystemDeps = {
   consent: (u: string, e: string) => visualDeps.allowed(u, e),
-  examDetails: (u: string, e: string) => examService.examDetails(u, e), updateExam: (u: string, e: string, p: { title?: string; course?: string; passPercent?: number; idLabel?: string }) => examService.updateExam(u, e, p),
+  examDetails: (u: string, e: string) => examService.examDetails(u, e), updateExam: (u: string, e: string, p: { title?: string; course?: string; passPercent?: number; idLabel?: string; notation?: 'marks' | 'codes' }) => examService.updateExam(u, e, p),
   validateScheme: (u: string, e: string) => examService.validateSchemeOf(u, e), scriptDetails: (u: string, e: string, r: string) => examService.scriptDetails(u, e, r), duplicates: (u: string, e: string) => examService.detectDuplicates(u, e),
   reorder: (u: string, e: string, r: string, order: number[]) => examService.reorderScriptPages(u, e, r, order),
   links: async (u: string, e: string, r: string) => { const x = await examService.documentLinks(u, e, r); const abs = (l: string | null) => (l ? `${publicUrl()}${l}` : null); return { ...x, original: abs(x.original), markedPaper: abs(x.markedPaper), markingReport: abs(x.markingReport) }; },
@@ -124,6 +128,7 @@ export const ecosystemDeps = {
   recordCheck: async (u: string, e: string, reg: string) => { try { const r = await records.student(u, reg); const en = r.entries.find((x) => x.examId === e); return en ? { inRecords: true, total: en.total, hasOriginal: en.hasOriginal, hasMarked: en.hasMarked, hasReport: en.hasReport } : { inRecords: false }; } catch { return { inRecords: false }; } },
   scripts: async (u: string, e: string) => { const ex = await examService.load(u, e); const list = examService.summaries(ex).list; return ex.submissions.map((s) => { const x = list.find((y) => y.submissionId === s.id); return { registrationNumber: s.candidateId, total: x ? x.total : null, marked: !!ex.results[s.id] }; }); },
   notifications: (u: string, e: string, email: boolean) => examService.setNotifications(u, e, email),
+  smartScan: async (u: string, e: string, o: { registrationNumber?: string; expectedPages?: number }) => { const s = await scanService.create(u, e, o); const token = signUploadLink(u, e, getFileUrlSecret(), Date.now(), undefined, 'scan'); return { url: `${publicUrl()}/scan/${token}`, expiresInMinutes: 120, registrationNumber: o.registrationNumber ?? null, expectedPages: o.expectedPages ?? null, scanId: s.id.slice(0, 8), tell: 'Give the lecturer this link to open on their phone. It opens the camera; pages are saved on the server as they are taken, so a refresh loses nothing. When they save, the script is in the examination: then mark it.' }; },
   mistakes: (u: string, e: string, limit?: number) => examService.commonMistakesOf(u, e, limit), consistency: (u: string, e: string, o: { minSimilarity?: number; minGapPercent?: number; limit?: number }) => examService.consistencyOf(u, e, o),
   remark: (u: string, e: string, r: string, q: string[] | null, reason: string) => examService.requestRemark(u, e, r, q, reason), cancel: (u: string, e: string) => examService.cancelMarking(u, e),
 };

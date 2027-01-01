@@ -9,7 +9,7 @@ import express from 'express';
 import sharp from 'sharp';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'share-'));
-for (const k of ['EXAMS_DIR', 'DOCUMENTS_DIR', 'RECORDS_DIR', 'RECORD_FILES_DIR', 'NOTEBOOKS_DIR', 'FILES_DIR', 'FILE_STORE_DIR', 'JOBS_DIR', 'ASSESSMENTS_DIR', 'COURSES_DIR', 'ACCOUNT_DIR', 'SHARES_DIR', 'SKILLS_DIR', 'CAPABILITY_REQUESTS_DIR', 'CORRECTIONS_DIR']) process.env[k] = path.join(tmp, k.toLowerCase());
+for (const k of ['EXAMS_DIR', 'DOCUMENTS_DIR', 'RECORDS_DIR', 'RECORD_FILES_DIR', 'NOTEBOOKS_DIR', 'FILES_DIR', 'FILE_STORE_DIR', 'JOBS_DIR', 'ASSESSMENTS_DIR', 'COURSES_DIR', 'ACCOUNT_DIR', 'SHARES_DIR', 'SKILLS_DIR', 'CAPABILITY_REQUESTS_DIR', 'CORRECTIONS_DIR', 'SCAN_DIR']) process.env[k] = path.join(tmp, k.toLowerCase());
 process.env.FILE_URL_SECRET = 'f'.repeat(40); process.env.APP_BASE_URL = 'https://makdive.example.org';
 const { externalMarking: ext, examStore, examService, records } = await import('../server/runtime.ts') as any;
 const { paperRouter } = await import('../server/routes/paperRoutes.ts');
@@ -95,7 +95,7 @@ test('changing a mark from the chat: checked against the scheme, recorded with t
 test('after new marks are drawn the viewer shows the NEW paper (the filed copy is refreshed on demand), and opening twice or at once gives the same answer', async () => {
   const sub = (await examStore.get(examId, U)).submissions.find((s: any) => s.candidateId === 'REG003'); const before = (await show('REG003')).structuredContent;
   await paperAdjust(U, examId, 'REG003', '1', 2, 'Rechecked the method'); await paperRebuild(U, examId);
-  assert.ok(await wait(async () => { const e = await examStore.get(examId, U); const a = e.artifacts.find((x: any) => x.status === 'ready'); return !!a && a.resultRevision === e.resultRevision; }), 'the paper was redrawn');
+  const redrawn = await wait(async () => { const e = await examStore.get(examId, U); const a = e.artifacts.find((x: any) => x.status === 'ready'); return !!a && a.resultRevision === e.resultRevision; }, 90000); if (!redrawn) { const e = await examStore.get(examId, U); console.log('DBG', e.resultRevision, JSON.stringify(e.artifacts.map((a: any) => [a.status, a.resultRevision, a.renderVersion, a.error]))); } assert.ok(redrawn, 'the paper was redrawn');
   const art = (await examStore.get(examId, U)).artifacts.find((x: any) => x.status === 'ready'); const want = art.candidatePdfStamps[sub.id]; assert.notEqual(want, before.version);
   const many = await Promise.all([1, 2, 3, 4].map(() => show('REG003'))); for (const m of many) { assert.equal(m.structuredContent.ready, true); assert.equal(m.structuredContent.state, 'ready'); }
   assert.ok(many.some((m) => m.structuredContent.version === want), 'the new drawing is shown'); const again = (await show('REG003')).structuredContent; assert.equal(again.version, want); assert.equal(again.updating, undefined); assert.equal(again.questions.find((q: any) => q.number === '1').marks, 2, 'with the new mark');

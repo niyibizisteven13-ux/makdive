@@ -101,6 +101,8 @@ export interface Submission {
   mergeId?: string;
   /** Whether Makdive itself has read this script's handwriting, and if not, exactly why. Without a reading there are no positions to draw marks beside. */
   reading?: { state: 'read' | 'failed' | 'unavailable'; at: string; code?: string; message?: string };
+  /** Set when the script was scanned with SmartScan: for every page, the untouched photo, the enhanced copy made from it, and the settings used. */
+  scan?: { sessionId: string; savedAt: string; by: string; pages: Array<{ n: number; originalFileId: string; enhancedFileId: string; mode: string; rotation: number; corners: unknown; photoState: string; width: number; height: number; issues: string[]; at: string }> };
   /** The photo was taken at an angle and was straightened on upload; the photo as sent is kept. */
   perspective?: { note: string; originalFileId: string };
   /** The course code and test name the paper itself says it is for (read from its header). */
@@ -318,6 +320,8 @@ export interface MarkingPreferences {
   feedback: 'brief' | 'detailed';
   /** Learn from the lecturer's mark changes (correction memory). On unless set to false. */
   learn?: boolean;
+  /** How step marks are written beside the working: "marks" (1/2) or examiner codes (M1, A1, B1) taken from the kind of each criterion in the marking scheme. */
+  notation?: 'marks' | 'codes';
   /** standard: a second, independent marking of the questions the first marking was unsure about. thorough: a wider net, for important examinations. */
   verification?: 'standard' | 'thorough';
   /** The teacher's own marking instructions ("accept g = 9.8 or 10"); followed unless they contradict the scheme. */

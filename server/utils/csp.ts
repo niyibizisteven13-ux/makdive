@@ -41,6 +41,8 @@ const SANDBOX = [
 
 /** Pages that keep their own rules: the Telegram scanner (framed by Telegram) and the old scanner redirect. */
 const EXEMPT = new Set(['/scanner.html', '/scan.html']);
+/** Pages opened from a signed link (upload, live marking, notebook sources). They are plain pages with one small inline script and nothing the user can inject into them. */
+const TOKEN_PAGES = ['/u/', '/live/', '/n/'];
 
 export function contentSecurityPolicy(path: string, env: NodeJS.ProcessEnv = process.env): { header: string; value: string } | null {
   const mode = env.CSP_MODE ?? (env.NODE_ENV === 'production' ? 'enforce' : 'off');
@@ -48,7 +50,7 @@ export function contentSecurityPolicy(path: string, env: NodeJS.ProcessEnv = pro
     header: 'Content-Security-Policy',
     value: "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
   };
-  if (mode === 'off' || EXEMPT.has(path) || path.startsWith('/api/')) return null;
+  if (mode === 'off' || EXEMPT.has(path) || path.startsWith('/api/') || TOKEN_PAGES.some((p) => path.startsWith(p))) return null;
   if (path === '/sandbox.html') return { header: 'Content-Security-Policy', value: SANDBOX };
   return { header: mode === 'report' ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy', value: APP };
 }

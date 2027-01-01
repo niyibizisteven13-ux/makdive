@@ -6,7 +6,7 @@ import { LineCapStyle, PDFArray, PDFDict, PDFDocument, PDFName, StandardFonts, d
 import type { DocumentResult } from '../documents/pipeline.js';
 import { loadPages } from '../documents/pages.js';
 import { viewedSize, viewedToPdf, type PdfBox } from './pdfGeometry.js';
-import { computeLayout, GAP, LABEL_CHAR, NOTE_CHAR, SYMBOL, type MarkSymbol } from './layout.js';
+import { CODE_OF_KIND, computeLayout, GAP, LABEL_CHAR, NOTE_CHAR, SYMBOL, type MarkSymbol } from './layout.js';
 import type { CandidateSummary } from './results.js';
 import type { MarkingScheme } from './scheme.js';
 import type { CandidateResult } from './types.js';
@@ -142,6 +142,8 @@ export interface AnnotateInput {
   scheme: MarkingScheme;
   meta: { examTitle: string; examId: string; runId: string; resultRevision: number; generatedAt: string };
   maxPages?: number;
+  /** How step marks are written: "codes" gives M1 / A1 / B1 from each criterion's kind. */
+  notation?: 'marks' | 'codes';
   /** Released by the teacher: no draft label and no review "?" marks. */
   released?: boolean;
   /** Red corrections under wrong answers (the teacher's preference; default on). */
@@ -171,7 +173,8 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
     catch { page.drawText(pdfSafe(text), { ...o, font: italic, color: ink }); }
   };
   const pages = out.getPages();
-  const layout = computeLayout(input.doc, input.result, input.summary);
+  const codes = input.notation === 'codes' ? Object.fromEntries(input.scheme.questions.flatMap((q) => q.criteria.map((c) => [c.id, CODE_OF_KIND[c.kind] ?? ''] as const)).filter(([, v]) => v)) : undefined;
+  const layout = computeLayout(input.doc, input.result, input.summary, codes);
   const summaryOnly = layout.items.filter((it) => it.kind === 'mark' && !it.placed && !it.hidden && it.label).map((it) => it.number!);
   let placed = 0;
 
@@ -195,11 +198,13 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
         const p = off(origin, i * (SYMBOL + GAP) * vs.width, 0);
         drawSymbol(page, sym, p.x, p.y, size, rot);
       });
-      const fs = Math.min(16, Math.max(7.5, (LABEL_CHAR / 0.56) * vs.width));
+      // Written in the pen face (like a lecturer's hand) when it loaded, at a size that takes the same width as the plain bold the layout reserved room for.
+      const penOk = pen !== italic; const lf: PDFFont = penOk ? pen : bold; const fs = Math.min(16, Math.max(7.5, (LABEL_CHAR / 0.56) * vs.width)) * (penOk ? 1.18 : 1);
       const lx = (it.symbols?.length ?? 0) * (SYMBOL + GAP) * vs.width + size * 0.3;
-      page.drawText(pdfSafe(it.label ?? ''), { ...off(origin, lx, size * 0.18), size: fs, font: bold, color: RED, rotate: degrees(rot) });
+      const lbl = (() => { try { lf.widthOfTextAtSize(pdfSafe(it.label ?? ''), fs); return pdfSafe(it.label ?? ''); } catch { return pdfSafe(it.label ?? '').replace(/[^\x20-\x7e]/g, ''); } })();
+      try { page.drawText(lbl, { ...off(origin, lx, size * 0.18), size: fs, font: lf, color: RED, rotate: degrees(rot) }); } catch { page.drawText(lbl, { ...off(origin, lx, size * 0.18), size: fs, font: bold, color: RED, rotate: degrees(rot) }); }
       if (it.flagged && !input.released) {
-        const rx = lx + bold.widthOfTextAtSize(pdfSafe(it.label ?? ''), fs) + 4;
+        const rx = lx + (() => { try { return lf.widthOfTextAtSize(lbl, fs); } catch { return bold.widthOfTextAtSize(lbl, fs); } })() + 4;
         const q = off(origin, rx, size * 0.1);
         drawSymbol(page, 'review', q.x, q.y, size * 0.8, rot);
         page.drawText('?', { ...off(origin, rx + size * 0.25, size * 0.25), size: size * 0.6, font: bold, color: ORANGE, rotate: degrees(rot) });
@@ -242,10 +247,11 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
       const label = pdfSafe(it.label ?? '');
       const fs = Math.min(18, Math.max(9, 0.03 * vs.width));
       const c = at(it.fx, it.fy);
-      const rx = Math.max((it.w / 2) * vs.width, bold.widthOfTextAtSize(label, fs) / 2 + 8);
-      const ry = Math.max((it.h / 2) * vs.height, fs * 0.85);
+      const tfont: PDFFont = pen !== italic ? pen : bold; const tfs = fs * (pen !== italic ? 1.25 : 1); const tw = (() => { try { return tfont.widthOfTextAtSize(label, tfs); } catch { return bold.widthOfTextAtSize(label, fs); } })();
+      const rx = Math.max((it.w / 2) * vs.width, tw / 2 + 8);
+      const ry = Math.max((it.h / 2) * vs.height, fs * 0.95);
       page.drawEllipse({ x: c.x, y: c.y, xScale: rx, yScale: ry, borderColor: RED, borderWidth: 1.8, rotate: degrees(rot) });
-      page.drawText(label, { ...off(c, -bold.widthOfTextAtSize(label, fs) / 2, -fs * 0.35), size: fs, font: bold, color: RED, rotate: degrees(rot) });
+      try { page.drawText(label, { ...off(c, -tw / 2, -tfs * 0.3), size: tfs, font: tfont, color: RED, rotate: degrees(rot) }); } catch { page.drawText(label, { ...off(c, -bold.widthOfTextAtSize(label, fs) / 2, -fs * 0.35), size: fs, font: bold, color: RED, rotate: degrees(rot) }); }
     }
   }
 
