@@ -109,7 +109,7 @@ export function analyzeScript(input: { sub: Submission; pages: PageEntry[]; othe
 
   // Pages still to read.
   const unread = ordered.filter((p) => !p.read).length;
-  if (unread && finished(sub)) add({ code: 'page_not_read', severity: 'error', detail: `${unread} page${unread === 1 ? ' was' : 's were'} never read, although marking finished.` });
+  if (unread && finished(sub)) add({ code: 'page_not_read', severity: 'error', detail: `${unread} page${unread === 1 ? ' was' : 's were'} never read by Makdive, although marking finished${sub.reading && sub.reading.state !== 'read' ? `: ${sub.reading.message ?? sub.reading.state}` : sub.documentId ? '' : ' (it was marked from page images, and Makdive has not read them yet)'}.` });
 
   // Questions.
   if (input.result && required) {

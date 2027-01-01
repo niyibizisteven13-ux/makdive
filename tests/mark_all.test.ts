@@ -393,7 +393,7 @@ test('THE CHATGPT PATH: page image with metadata, regions with boxes, checked an
   const examId = await newExam('chatgpt visual'); await exams.addSubmissions(U, examId, [{ name: 's.pdf', buffer: await scannerPdf(1, true), mime: 'application/pdf' }], [{ fileName: 's.pdf', candidateId: REG }]);
   await examStore.update(examId, U, (e: any) => { e.externalAi = { enabled: true }; }); await exams.markAll(U, examId); await waitReport(examId);
   const ext = createExternalMarking({ store: examStore, documents, pageImage: (u, e, r, p) => exams.pageImage(u, e, r, p), requestExport: async (u, e) => { const r = await exams.requestExport(u, e); return { fresh: r.fresh }; }, readScript: (u, e, sid) => exams.readScript(u, e, sid) as never } as any);
-  const tools = [...examTools(ext), ...visualTools({ allowed: async () => undefined, regions: (u, e, r, p) => exams.detectRegions(u, e, r, p), annotate: (u, e, r, i) => exams.placeAnnotations(u, e, r, i as never), preview: (u, e, r, p) => exams.previewAnnotatedPage(u, e, r, p) as never, explain: (u, e, r) => exams.explainAnnotations(u, e, r) })];
+  const tools = [...examTools(ext), ...visualTools({ allowed: async () => undefined, regions: (u, e, r, p) => exams.detectRegions(u, e, r, p), annotate: (u, e, r, i) => exams.placeAnnotations(u, e, r, i as never), preview: (u, e, r, p) => exams.previewAnnotatedPage(u, e, r, p) as never, explain: (u, e, r) => exams.explainAnnotations(u, e, r), lines: (u, e, r, p) => exams.pageLines(u, e, r, p) as never, readPage: (u, e, r, p, inp) => exams.submitPageReading(u, e, r, p, inp) })];
   const h = createMcpHandler(tools, { name: 'm', version: 't' }); const who = { userId: U, scopes: new Set([SCOPE_EXAMS_MARK]) };
   const rawCall = async (name: string, args: object) => (await h({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, who) as any).body.result;
   const call = async (name: string, args: object) => { const r = await rawCall(name, args); return r.isError ? r : JSON.parse(r.content[0].text); };
@@ -460,4 +460,50 @@ test('NOTIFICATIONS: the lecturer is told once when marking finishes, counts onl
   // a failing mail server does not fail marking, and the event is not lost
   failEmail = true; const bad = await newExam('notify fail'); await exams.addSubmissions(U, bad, [{ name: 's.pdf', buffer: await scannerPdf(3, false), mime: 'application/pdf' }], [{ fileName: 's.pdf', candidateId: 'C8' }]);
   await exams.markAll(U, bad); await waitReport(bad); await new Promise((r) => setTimeout(r, 300)); const ex = await exams.load(U, bad); assert.equal(Object.keys(ex.results).length, 1, 'the script is marked'); assert.ok(!ex.notifications || !Object.keys(ex.notifications.sent).some((k) => k.startsWith('marking_finished')), 'the failed notice is released so it can be sent later'); failEmail = false;
+});
+
+test('READING BRIDGE: with no reader on the server, the AI app gives the words and Makdive gives the positions, and the marks are drawn beside the answers; the reason is reported until then', { timeout: 240_000 }, async () => {
+  const { scribblePdf } = await import('./scribblePage.ts'); const { createExternalMarking } = await import('../server/services/exams/external.js'); const { examTools, SCOPE_EXAMS_MARK } = await import('../server/services/mcp/examTools.js'); const { visualTools } = await import('../server/services/mcp/visualTools.js'); const { createMcpHandler } = await import('../server/services/mcp/protocol.js');
+  const q2 = new FileJobQueue({ storageDir: path.join(root, 'jobs-noreader'), concurrency: 2, retryDelayMs: 20, maxActivePerUser: 5 }); test.after(async () => { await q2.stop(); });
+  const bare = createExamService({ fileStore, queue: q2, store: examStore, documents, agent: () => ({ ...target, supportsVision: false }), visionAvailable: () => false, candidateConcurrency: 1 } as any);
+  const ROWS = [{ y: 200, x0: 200, x1: 620 }, { y: 300, x0: 200, x1: 700 }, { y: 370, x0: 200, x1: 560 }, { y: 520, x0: 200, x1: 660 }, { y: 700, x0: 200, x1: 600 }];
+  const made = await bare.createExam(U, { title: 'no reader on this server' }); const examId = made.id; await bare.setSchemeJson(U, examId, SCHEME as any, { confirm: true }); await examStore.update(examId, U, (e: any) => { e.externalAi = { enabled: true }; });
+  await bare.addSubmissions(U, examId, [{ name: 'h.pdf', buffer: await scribblePdf(ROWS, 1), mime: 'application/pdf' }], [{ fileName: 'h.pdf', candidateId: REG }]);
+  const ext = createExternalMarking({ store: examStore, documents, pageImage: (u: string, e: string, r: string, p: number) => bare.pageImage(u, e, r, p), requestExport: async (u: string, e: string) => { const r = await bare.requestExport(u, e); return { fresh: r.fresh }; }, readScript: (u: string, e: string, sid: string) => bare.readScript(u, e, sid) as never, processing: (u: string, e: string) => bare.processing(u, e) } as any);
+  const tools = [...examTools(ext), ...visualTools({ allowed: async () => undefined, regions: (u, e, r, p) => bare.detectRegions(u, e, r, p), annotate: (u, e, r, i) => bare.placeAnnotations(u, e, r, i as never), preview: (u, e, r, p) => bare.previewAnnotatedPage(u, e, r, p) as never, explain: (u, e, r) => bare.explainAnnotations(u, e, r), lines: (u, e, r, p) => bare.pageLines(u, e, r, p) as never, readPage: (u, e, r, p, i) => bare.submitPageReading(u, e, r, p, i) })];
+  const h = createMcpHandler(tools, { name: 'm', version: 't' }); const who = { userId: U, scopes: new Set([SCOPE_EXAMS_MARK]) };
+  const rawCall = async (name: string, args: object) => (await h({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, who) as any).body.result;
+  const call = async (name: string, args: object) => { const r = await rawCall(name, args); if (!r) throw new Error('no result for ' + name); return r.isError ? r : JSON.parse(r.content[0].text); };
+  const crit = (q: string) => [{ criterionId: `${q}-A`, awardedMarks: 2, reason: 'Correct.' }];
+  const marks = ['Q1', 'Q2', 'Q3', 'Q4'].map((q) => ({ questionId: q, answerFound: true, evidenceElementIds: [], evidenceQuotes: [], criterionResults: crit(q), feedback: 'Good.', lostMarks: '', confidence: 0.9 }));
+  const prop = await call('makdive_propose_marks', { examId, registrationNumber: REG, questions: marks }); assert.ok(!prop.isError, JSON.stringify(prop).slice(0, 300));
+  // 1. before: the marks are on the summary page only, and the answer says exactly why (not "never read" with no reason)
+  const f1 = await call('makdive_finish_marking', { examId }); assert.equal(f1.finished, true, JSON.stringify(f1).slice(0, 400)); assert.equal(f1.placement[0].marksBesideAnswers, 0); assert.equal(f1.placement[0].onSummaryPageOnly.length, 4);
+  assert.equal(f1.placement[0].reader.state, 'unavailable'); assert.match(f1.placement[0].reader.why, /no handwriting reader configured/); assert.match(f1.readerProblems[0].why, /no handwriting reader/); assert.ok(f1.placement[0].why.some((x: string) => /no handwriting reader/.test(x)), JSON.stringify(f1.placement[0].why));
+  // 2. the rows of writing, numbered, with exact boxes
+  const pg = await rawCall('makdive_get_page_lines', { examId, registrationNumber: REG, page: 1 }); assert.equal(pg.content[1].type, 'image'); const info = JSON.parse(pg.content[0].text.split('\n').slice(1).join('\n'));
+  assert.equal(info.lines.length, 5, JSON.stringify(info.lines)); assert.deepEqual(info.lines.map((l: any) => l.id), ['L1', 'L2', 'L3', 'L4', 'L5']); info.lines.forEach((l: any, i: number) => { assert.ok(Math.abs(l.box.y0 * 1400 - ROWS[i].y) < 20, `row ${i + 1} is where the ink is`); });
+  // 3. wrong submissions are refused with reasons
+  const bad = await rawCall('makdive_submit_page_reading', { examId, registrationNumber: REG, page: 1, lines: [{ id: 'L9', text: 'x' }] }); assert.match(bad.content[0].text, /L9 is not a row on page 1/);
+  const badQ = await rawCall('makdive_submit_page_reading', { examId, registrationNumber: REG, page: 1, lines: [{ id: 'L1', text: 'x', question: '9' }] }); assert.match(badQ.content[0].text, /question "9" is not in the marking scheme/);
+  assert.match((await rawCall('makdive_submit_page_reading', { examId, registrationNumber: REG, page: 2, lines: [] })).content[0].text, /page 2 does not exist/);
+  // 4. the AI app gives the words (row 3 it cannot read; it says so)
+  const sub = await call('makdive_submit_page_reading', { examId, registrationNumber: REG, page: 1, lines: [{ id: 'L1', text: 'answer one: output is total production', question: '1' }, { id: 'L2', text: 'answer two: 3x + 2 = 14', latex: '3x+2=14', question: '2' }, { id: 'L3', text: 'x = 4', question: '2' }, { id: 'L4', text: '[illegible]', question: '3', unclear: true }, { id: 'L5', text: 'answer four: the matrix is singular', question: '4' }] });
+  assert.equal(sub.rowsFound, 5); assert.equal(sub.rowsTranscribed, 5); assert.equal(sub.rowsNeedingReview, 1); assert.equal(sub.pagesRead, '1 of 1'); assert.match(sub.next, /makdive_finish_marking/);
+  // 5. finish again: every mark is beside its own answer, none over the writing, and the reader state is honest
+  const f2 = await call('makdive_finish_marking', { examId }); assert.equal(f2.finished, true); assert.equal(f2.placement[0].onSummaryPageOnly.length, 0, JSON.stringify(f2.placement[0])); assert.equal(f2.placement[0].marksBesideAnswers, 4); assert.equal(f2.placement[0].reader.state, 'read'); assert.deepEqual(f2.readerProblems.filter((p: any) => p.state !== 'read'), []);
+  const art = (await examStore.get(examId, U)).artifacts.filter((a: any) => a.status === 'ready').sort((a: any, b: any) => b.resultRevision - a.resultRevision)[0]; const sid = Object.keys(art.candidatePdfs)[0]; const out = (await fileStore.read(art.candidatePdfs[sid], U)).data;
+  const bands = [[0, 1], [1, 3], [3, 4], [4, 5]].map(([a, b]) => ({ y0: ROWS[a].y / 1400, y1: (ROWS[b - 1].y + 30) / 1400, x1: ROWS[b - 1].x1 / 1000 }));
+  for (const [i, b] of bands.entries()) { assert.ok((await redIn(out, 1, { x0: Math.max(...ROWS.map((r) => r.x1)) / 1000 + 0.01, y0: b.y0 - 0.02, x1: 0.99, y1: b.y1 + 0.03 })) > 25, `question ${i + 1}: its mark is in the margin beside its answer`); }
+  for (const r of ROWS) assert.equal(await redIn(out, 1, { x0: r.x0 / 1000, y0: r.y / 1400, x1: r.x1 / 1000, y1: (r.y + 24) / 1400 }), 0, 'nothing is drawn over the handwriting');
+  if (process.env.KEEP_PDF_BRIDGE) await fs.writeFile(process.env.KEEP_PDF_BRIDGE, out);
+  const last = await pdfText(out); assert.ok(last.includes('8'), 'the total is on the summary page'); assert.equal((await PDFDocument.load(out)).getPageCount(), 2, 'one original page, one summary page');
+  // 6. the ledger agrees with what was read, so the script is not reported as "never read"
+  const ex = await exams.load(U, examId); assert.ok((ex.pages ?? []).filter((p: any) => p.submissionId === ex.submissions[0].id).every((p: any) => p.read), 'every page is recorded as read'); assert.equal(ex.submissions[0].reading.state, 'read'); assert.equal(ex.submissions[0].reading.code, 'AI_APP');
+  const chk = (await bare.processing(U, examId)).scripts[0].check; assert.ok(!chk.issues.some((i: any) => i.code === 'page_not_read'), JSON.stringify(chk.issues));
+  // 7. the unclear row is sent to the lecturer, and the reading survives reopening the paper
+  const q = await call('makdive_detect_regions', { examId, registrationNumber: REG, page: 1 }); assert.equal(q.elements.length, 5); assert.equal(q.elements.find((e: any) => e.text === '[illegible]').uncertainReading, true);
+  const again = (await fileStore.read(art.candidatePdfs[sid], U)).data; assert.ok(again.equals(out), 'reopening gives the same marked paper');
+  // 8. another exam's script is never touched: the reading lives on this script only
+  assert.equal((await examStore.get(examId, U)).submissions.length, 1);
 });

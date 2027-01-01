@@ -99,6 +99,8 @@ export interface Submission {
   sources?: SubmissionSource[];
   /** The merge that made this script (see ExamRecord.merges). */
   mergeId?: string;
+  /** Whether Makdive itself has read this script's handwriting, and if not, exactly why. Without a reading there are no positions to draw marks beside. */
+  reading?: { state: 'read' | 'failed' | 'unavailable'; at: string; code?: string; message?: string };
   /** The photo was taken at an angle and was straightened on upload; the photo as sent is kept. */
   perspective?: { note: string; originalFileId: string };
   /** The course code and test name the paper itself says it is for (read from its header). */
@@ -241,7 +243,7 @@ export interface AuditEvent {
   revision: number;
   at: string;
   actor: string;
-  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore' | 'merge' | 'unmerge' | 'exam_update' | 'reorder';
+  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore' | 'merge' | 'unmerge' | 'exam_update' | 'reorder' | 'reading';
   submissionId?: string;
   candidateId?: string;
   questionId?: string;

@@ -35,6 +35,7 @@ import { correctionLines, type CorrectionRecord } from './corrections.js';
 import { accuracyReport, accuracyByCourse } from './accuracy.js';
 import { cleanScan } from './scanClean.js';
 import { correctPerspective } from '../documents/perspective.js';
+import { detectInkLines, numberedPage } from '../documents/inkLines.js';
 import { commonMistakes, consistency } from './patterns.js';
 import { buildStudentReport } from './studentReport.js';
 import { qualityOf } from './quality.js';
@@ -104,6 +105,8 @@ export interface ExamDeps {
 }
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** Marks a reading whose words came from an AI app and whose positions came from Makdive's ink detection. */
+const AI_READING = 'ai-app-reading-v1';
 /** A PDF longer than this is assumed to hold several students unless told otherwise (CLASS_FILE_MIN_PAGES). Not a limit: any length can be one script. */
 const CLASS_FILE_MIN_PAGES = Math.max(2, Number(process.env.CLASS_FILE_MIN_PAGES) || 40);
 
@@ -113,7 +116,9 @@ export const isReleased = (r: CandidateResult | undefined) => !!r?.released && r
 /** A marked paper is redrawn when marks, release, corrections or the student's identity (id) change. */
 /** Bumped when the drawing of marked papers improves, so earlier marked papers are redrawn once (their marks are not touched). */
 const RENDER_VERSION = 3;
-const pdfStamp = (r: CandidateResult, corrections = true) => `${r.updatedAt}|${isReleased(r) ? 'released' : 'draft'}${corrections ? '' : '|no-corrections'}|${r.candidateId}|r${RENDER_VERSION}`;
+/** A marked paper is redrawn when the marks change, and also when the reading it was drawn from changes (the positions come from the reading). */
+const readKey = (sub?: { documentId?: string; reading?: { at: string } }) => `${sub?.documentId ?? ''}${sub?.reading ? `@${sub.reading.at}` : ''}`;
+const pdfStamp = (r: CandidateResult, corrections = true, reading = '') => `${r.updatedAt}|${isReleased(r) ? 'released' : 'draft'}${corrections ? '' : '|no-corrections'}|${r.candidateId}|r${RENDER_VERSION}${reading ? `|${reading}` : ''}`;
 const STOPPED = 'Stopped by teacher';
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const now = () => new Date().toISOString();
@@ -330,13 +335,14 @@ export function createExamService(deps: ExamDeps) {
   }
 
   /** Why a mark ended up on the summary page instead of beside the answer, in words the lecturer (or the AI app) can act on. */
-  function explainUnplaced(doc: { result: { pages: Array<{ source: string; elements: Array<{ id: string; checks: { region: string }; crossedOut?: boolean }> }> } }, res: CandidateResult, questions: string[]): Array<{ question: string; reason: string }> {
+  function explainUnplaced(doc: { result: { pages: Array<{ source: string; elements: Array<{ id: string; checks: { region: string }; crossedOut?: boolean }> }> } }, res: CandidateResult, questions: string[], notRead?: string): Array<{ question: string; reason: string }> {
     const pages = doc.result.pages; const all = pages.flatMap((p) => p.elements.map((e) => ({ ...e, source: p.source }))); const byId = new Map(all.map((e) => [e.id, e]));
     return questions.map((n) => {
       const q = res.questions.find((x) => x.number === n);
       const fail = (reason: string) => ({ question: n, reason });
       if (!q) return fail('The question has no result.');
       if (effectiveMarks(q) === null) return fail('No mark was given, so there is nothing to draw.');
+      if (notRead) return fail(notRead);
       if (!pages.length || !all.length) return fail('No handwriting was recognised on any page, so there are no positions to draw on.');
       if (pages.every((p) => p.source === 'pdf_text_layer')) return fail('The pages were read from a PDF text layer, which has no positions. The script needs to be read again with the handwriting recogniser.');
       const ids = [...new Set([...(q.ai?.evidenceElementIds ?? []), ...q.mappedElementIds])];
@@ -389,7 +395,7 @@ export function createExamService(deps: ExamDeps) {
   async function scriptDetails(userId: string, examId: string, ref: string) {
     const e = await load(userId, examId); const sub = findSub(e, ref); if (!sub) throw new ExamInputError('UNKNOWN_CANDIDATE', `No script "${ref}".`, 404);
     const res = e.results[sub.id]; const p = await processing(userId, examId).then((x) => x.scripts.find((s) => s.submissionId === sub.id)).catch(() => undefined); const merge = (e.merges ?? []).find((m) => m.id === sub.mergeId);
-    return { registrationNumber: sub.candidateId, scriptId: sub.id, pages: sub.pages, state: sub.state, identityFoundBy: sub.identity, madeUpLabel: isPlaceholderSub(sub), straightenedPhoto: sub.perspective?.note ?? null, fileName: sub.fileName, format: sub.mime, uploadedAt: sub.uploadedAt, storedInMakdive: !sub.fromChat, readByMakdive: !!sub.documentId, markedBy: sub.via === 'ai_app' ? 'the AI app' : 'Makdive', testNamedOnPaper: sub.testName ?? null,
+    return { registrationNumber: sub.candidateId, scriptId: sub.id, pages: sub.pages, state: sub.state, identityFoundBy: sub.identity, madeUpLabel: isPlaceholderSub(sub), straightenedPhoto: sub.perspective?.note ?? null, reading: sub.reading ?? null, fileName: sub.fileName, format: sub.mime, uploadedAt: sub.uploadedAt, storedInMakdive: !sub.fromChat, readByMakdive: !!sub.documentId, markedBy: sub.via === 'ai_app' ? 'the AI app' : 'Makdive', testNamedOnPaper: sub.testName ?? null,
       pagesRead: p?.readPages ?? null, pageCheck: p ? { status: p.check.status, issues: p.check.issues.slice(0, 8) } : null,
       mergedFrom: sub.sources?.map((s) => ({ label: s.candidateId, file: s.fileName, pages: s.pages, becamePages: s.mergedPages })) ?? null, mergeId: merge?.id ?? null, mergeExcluded: merge?.excluded ?? [],
       marks: res ? (() => { const s = summaries(e).list.find((x) => x.submissionId === sub.id); return s ? { total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, released: isReleased(res), penMarks: (res.pen ?? []).length } : null; })() : null };
@@ -470,7 +476,7 @@ export function createExamService(deps: ExamDeps) {
       if (sum && Math.abs(sum.total - res.questions.reduce((a, q) => a + (effectiveMarks(q) ?? 0), 0)) > 1e-6) problems.push({ script: s.candidateId, problem: 'The total does not equal the sum of the question marks.' });
       if (res.questions.some((q) => { const m = effectiveMarks(q); return m !== null && (m < 0 || m > q.maxMarks + 1e-9); })) problems.push({ script: s.candidateId, problem: 'A question mark is outside its limits.' });
       if (art && !art.candidatePdfs[s.id] && !s.fromChat) problems.push({ script: s.candidateId, problem: 'Marked but the marked paper has not been drawn.' });
-      if (art && art.candidatePdfs[s.id] && art.candidatePdfStamps[s.id] && art.candidatePdfStamps[s.id] !== pdfStamp(res, (e.preferences ?? DEFAULT_PREFERENCES).corrections)) problems.push({ script: s.candidateId, problem: 'The marked paper is older than the latest marks and needs redrawing.' });
+      if (art && art.candidatePdfs[s.id] && art.candidatePdfStamps[s.id] && art.candidatePdfStamps[s.id] !== pdfStamp(res, (e.preferences ?? DEFAULT_PREFERENCES).corrections, readKey(s))) problems.push({ script: s.candidateId, problem: 'The marked paper is older than the latest marks and needs redrawing.' });
       if (isReleased(res) && res.questions.some((q) => effectiveMarks(q) === null)) problems.push({ script: s.candidateId, problem: 'Released with a question that has no mark.' });
       if ((e.pages ?? []).filter((p) => p.submissionId === s.id).length && (e.pages ?? []).filter((p) => p.submissionId === s.id).length !== s.pages) problems.push({ script: s.candidateId, problem: 'The page check does not cover every page.' });
     }
@@ -490,6 +496,59 @@ export function createExamService(deps: ExamDeps) {
   }
 
   async function cancelMarking(userId: string, examId: string) { await stopMarking(userId, examId); return { stopped: true, note: 'Marks already saved are kept. Use makdive_resume_processing to carry on.' }; }
+
+  // ── Reading supplied by the AI app, with positions from Makdive ────────────────────────────────────────────────────────────────────────────────
+  /** The page as the AI app sees it (upright), with every row of writing outlined and numbered. Makdive found the rows from the ink, so their boxes are exact. */
+  async function pageLines(userId: string, examId: string, ref: string, page: number) {
+    const exam = await load(userId, examId); const sub = findSub(exam, ref); if (!sub) throw new ExamInputError('UNKNOWN_CANDIDATE', `No script "${ref}".`, 404);
+    if (page < 1 || page > sub.pages) throw new ExamInputError('UNKNOWN_PAGE', `This script has ${sub.pages} page(s); page ${page} does not exist.`, 404);
+    const jpg = await pageImage(userId, examId, ref, page); const d = await detectInkLines(jpg); const labelled = await numberedPage(jpg, d);
+    const doc = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null; const mine = doc?.result.pipelineVersion === AI_READING;
+    const already = mine ? doc!.result.pages.find((p) => p.page === page)?.elements.filter((e) => !e.needsReview || e.text).length ?? 0 : 0;
+    const r4 = (n: number) => Math.round(n * 10000) / 10000;
+    return { jpeg: labelled, registrationNumber: sub.candidateId, page, totalPages: sub.pages, pageId: `${sub.id.slice(0, 8)}-p${page}`, lines: d.lines.map((l) => ({ id: l.id, box: { x0: r4(l.box.x0), y0: r4(l.box.y0), x1: r4(l.box.x1), y1: r4(l.box.y1) } })), notes: d.notes,
+      alreadyRead: already, readerNow: sub.reading ? { state: sub.reading.state, ...(sub.reading.message ? { why: sub.reading.message } : {}) } : null };
+  }
+
+  async function submitPageReading(userId: string, examId: string, ref: string, page: number, input: { lines: Array<{ id: string; text: string; latex?: string; question?: string; crossedOut?: boolean; unclear?: boolean }>; pageNote?: string }) {
+    const exam = await load(userId, examId); assertActive(exam); const sub = findSub(exam, ref); if (!sub) throw new ExamInputError('UNKNOWN_CANDIDATE', `No script "${ref}".`, 404);
+    if (sub.fromChat) throw new ExamInputError('NOT_A_SCAN', 'This script was marked from text in the chat; there is no page image to read.', 409);
+    if (page < 1 || page > sub.pages) throw new ExamInputError('UNKNOWN_PAGE', `This script has ${sub.pages} page(s); page ${page} does not exist.`, 404);
+    const existing = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null;
+    if (existing && existing.result.pipelineVersion !== AI_READING && existing.result.pages.some((p) => p.source === 'recognition' && p.elements.length)) throw new ExamInputError('ALREADY_READ', 'Makdive has already read this script with its own reader, so its positions are in place. Use makdive_detect_regions and makdive_annotate_script instead.', 409);
+    const scheme = confirmedScheme(exam)?.scheme; const valid = new Map((scheme?.questions ?? []).map((q) => [questionKey(q.number), q.number]));
+    const jpg = await pageImage(userId, examId, ref, page); const d = await detectInkLines(jpg); const byId = new Map(d.lines.map((l) => [l.id, l]));
+    const seen = new Set<string>(); const problems: string[] = [];
+    for (const l of input.lines) {
+      if (!byId.has(l.id)) problems.push(`${l.id} is not a row on page ${page}. The rows are ${d.lines[0]?.id ?? 'none'} to ${d.lines[d.lines.length - 1]?.id ?? 'none'} (makdive_get_page_lines).`); else if (seen.has(l.id)) problems.push(`${l.id} is given twice.`); seen.add(l.id);
+      if (l.question && scheme && !valid.has(questionKey(l.question))) problems.push(`${l.id}: question "${l.question}" is not in the marking scheme (${[...valid.values()].join(', ')}).`);
+      if (!l.text.trim() && !l.unclear) problems.push(`${l.id}: give the text, or set unclear: true if you cannot read it.`);
+    }
+    if (problems.length) throw new ExamInputError('BAD_READING', problems.slice(0, 8).join(' '), 422);
+    const W = d.width || 1000, H = d.height || 1000; const given = new Map(input.lines.map((l) => [l.id, l]));
+    const elements = d.lines.map((l) => {
+      const g = given.get(l.id); const unread = !g; const unclear = unread || !!g.unclear; const why = unread ? 'This row of writing was not transcribed by the AI app.' : g!.unclear ? 'The AI app could not read this row with confidence.' : null;
+      return { id: `p${page}-${l.id}`, type: (g?.latex ? 'equation' : 'paragraph') as 'equation' | 'paragraph', text: unread ? '' : g!.text.trim().slice(0, 800), latex: g?.latex?.slice(0, 800) ?? null, table: null, region: { x0: Math.round(l.box.x0 * 1000), y0: Math.round(l.box.y0 * 1000), x1: Math.round(l.box.x1 * 1000), y1: Math.round(l.box.y1 * 1000) },
+        legibility: (unclear ? 'unclear' : 'clear') as 'clear' | 'unclear', uncertainSpans: [], crossedOut: !!g?.crossedOut, handwritten: true, language: 'en', ...(g?.question ? { assignedQuestion: g.question.slice(0, 20) } : {}),
+        checks: { region: 'ok' as const }, signals: unclear ? [{ source: 'model_legibility' as const, severity: 'high' as const, detail: why! }] : [], uncertainty: (unclear ? 'high' : 'low') as 'high' | 'low', flags: why ? [why] : [], needsReview: unclear };
+    });
+    const mk = (n: number) => ({ page: n, source: 'recognition' as const, width: 1000, height: 1000, deskewDegrees: 0, transforms: ['Page as displayed. Words supplied by the AI app; positions detected from the ink by Makdive.'], quality: { width: W, height: H, estimatedDpi: null, contrast: 1, sharpness: 1, warnings: [] }, elements: [] as typeof elements, readingOrder: [] as string[], languages: ['en'], notes: ['Not read yet.'], needsReview: true });
+    const prev = existing && existing.result.pipelineVersion === AI_READING ? existing.result : null;
+    const pages = Array.from({ length: sub.pages }, (_, i) => prev?.pages.find((p) => p.page === i + 1) ?? mk(i + 1));
+    const idx = page - 1; pages[idx] = { ...mk(page), width: 1000, height: Math.round((1000 * H) / W), elements: elements as never, readingOrder: elements.map((e) => e.id), notes: [input.pageNote?.slice(0, 300) ?? 'Read by the AI app.'], needsReview: elements.some((e) => e.needsReview) } as never;
+    const result = { pipelineVersion: AI_READING, file: { name: sub.fileName, sha256: sub.sha256, format: (sub.mime === 'application/pdf' ? 'pdf' : 'image') as 'pdf' | 'image', totalPages: sub.pages }, pages, needsReview: pages.some((p) => p.needsReview), model: 'ai-app', usage: { input: 0, output: 0 }, limitations: ['Words were transcribed by the AI app from the page image. Makdive did not read them itself; it found where the writing is from the ink.'] };
+    await ensureLedger(userId, examId);
+    const rec = await deps.documents.saveReading(userId, { ...(existing && prev ? { id: existing.id } : {}), sourceFileId: sub.fileId, result: result as never });
+    await mutate(userId, examId, (e) => {
+      const s = e.submissions.find((x) => x.id === sub.id); if (!s) return; s.documentId = rec.id; s.reading = { state: 'read', at: now(), code: 'AI_APP', message: 'Words transcribed by the AI app; positions detected by Makdive from the ink.' };
+      const p = (e.pages ?? []).find((x) => x.submissionId === sub.id && x.n === page); if (p) Object.assign(p, pageFacts(pages[idx] as never), { read: true, readAt: now(), questions: [...new Set(elements.map((x) => x.assignedQuestion).filter(Boolean) as string[])].slice(0, 12) });
+      e.resultRevision++; audit(e, { actor: userId, type: 'reading', submissionId: s.id, candidateId: s.candidateId, after: { page, rows: elements.length, untranscribed: elements.filter((x) => !x.text && x.needsReview).length, unclear: elements.filter((x) => x.needsReview).length } } as never);
+    });
+    const after = await load(userId, examId); const sub2 = findSub(after, ref)!; const readPages = (after.pages ?? []).filter((p) => p.submissionId === sub2.id && p.read).length;
+    const questions = [...new Set(elements.map((x) => x.assignedQuestion).filter(Boolean) as string[])];
+    return { registrationNumber: sub.candidateId, page, rowsFound: d.lines.length, rowsTranscribed: input.lines.length, rowsNeedingReview: elements.filter((x) => x.needsReview).length, questionsOnThisPage: questions, pagesRead: `${readPages} of ${sub.pages}`,
+      next: readPages < sub.pages ? `Read the remaining pages (makdive_get_page_lines, then makdive_submit_page_reading for each).` : 'Every page is read. Call makdive_finish_marking: the marks will now be drawn beside the answers.' };
+  }
 
   // ── Visual marking: what an AI app needs to see where the writing is, and to place marks itself ─────────────────────────────────────────────────────
   const pageIdOf = (sub: Submission, page: number) => `${sub.id.slice(0, 8)}-${sub.sha256.slice(0, 8)}-p${page}`;
@@ -626,15 +685,24 @@ export function createExamService(deps: ExamDeps) {
    * paper is kept, so Makdive reads it again instead of asking the lecturer to upload it a second time.
    */
   const reading = new Map<string, Promise<Awaited<ReturnType<typeof recognizeSubmission>>['record'] | null>>();
+  /** Remembers whether a script could be read and why not, so "the pages were never read" always comes with the reason (never a silent failure). */
+  async function noteReading(userId: string, examId: string, subId: string, r: { state: 'read' | 'failed' | 'unavailable'; code?: string; message?: string }) {
+    await mutate(userId, examId, (e) => { const s = e.submissions.find((x) => x.id === subId); if (!s) return; const same = s.reading && s.reading.state === r.state && s.reading.code === r.code; if (same) return; s.reading = { state: r.state, at: now(), ...(r.code ? { code: r.code } : {}), ...(r.message ? { message: r.message } : {}) }; }).catch(() => undefined);
+  }
   async function docFor(userId: string, examId: string, sub: Submission) {
     let have = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null;
     // An earlier reading taken from a PDF text layer has no positions (and garbled handwriting): read the script again with the handwriting recogniser.
     // Marks already given stay; only the reading, and so the place where marks can be drawn, is replaced.
     if (have && !sub.fromChat && deps.visionAvailable() && have.result.pages.some((p) => p.source === 'pdf_text_layer')) have = null;
-    if (have || sub.fromChat || !deps.visionAvailable()) return have;
+    if (have || sub.fromChat) return have;
+    if (!deps.visionAvailable()) { await noteReading(userId, examId, sub.id, { state: 'unavailable', code: 'NO_READER', message: 'This server has no handwriting reader configured (no Claude key), so Makdive cannot read the page images itself.' }); return have; }
     // One reading at a time per script: a request that arrives while it is being read waits for the same result.
     const k = `${userId}:${sub.id}`; const running = reading.get(k); if (running) return running;
-    const p = readNow(userId, examId, sub).finally(() => reading.delete(k)); reading.set(k, p); return p;
+    const p = readNow(userId, examId, sub).catch(async (err: unknown) => {
+      const x = err as { code?: string; category?: string; message?: string };
+      await noteReading(userId, examId, sub.id, { state: 'failed', code: String(x.code ?? x.category ?? 'READ_FAILED').slice(0, 40), message: String(x.message ?? 'The script could not be read.').replace(/\s+/g, ' ').slice(0, 200) });
+      throw err;
+    }).finally(() => reading.delete(k)); reading.set(k, p); return p;
   }
   async function readNow(userId: string, examId: string, sub: Submission) {
     await deps.beforeAi?.(userId);
@@ -643,7 +711,9 @@ export function createExamService(deps: ExamDeps) {
     if (!cached) await charge(userId, examId, null, { model: record.result.model ?? 'reading', input: record.result.usage.input, output: record.result.usage.output, what: 'read' });
     const test = testFromPaper(record.result);
     await mutate(userId, examId, (e) => {
-      const x = e.submissions.find((y) => y.id === sub.id); if (!x) return; x.documentId = record.id;
+      const x = e.submissions.find((y) => y.id === sub.id); if (!x) return; x.documentId = record.id; x.reading = { state: 'read', at: now() };
+      // The page ledger must agree with what was read, whoever asked for the reading: a script whose pages were read is not reported as "never read".
+      for (const pg of record.result.pages) { const p = (e.pages ?? []).find((y) => y.submissionId === sub.id && y.n === pg.page); if (p) Object.assign(p, pageFacts(pg), { read: true, readAt: p.readAt ?? now() }); }
       // The test the paper names is kept on the script and fills in an exam with no course or only a generic title (never a title the lecturer set).
       if (test.course || test.title) { x.testName = test; if (test.course && !e.course) e.course = test.course.slice(0, 100); if (test.title && isGenericTitle(e.title)) e.title = test.title.slice(0, 200); }
     });
@@ -1565,18 +1635,19 @@ export function createExamService(deps: ExamDeps) {
       usedNames.add(name);
       let pdf: Buffer | null = null;
       // Reuse an unchanged candidate PDF from the previous export.
-      if (prev?.candidatePdfs[s.submissionId] && prev.candidatePdfStamps?.[s.submissionId] === pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections)) {
+      if (prev?.candidatePdfs[s.submissionId] && prev.candidatePdfStamps?.[s.submissionId] === pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections, readKey(sub))) {
         try { pdf = (await deps.fileStore.read(prev.candidatePdfs[s.submissionId], userId)).data; set.candidatePdfs[s.submissionId] = prev.candidatePdfs[s.submissionId]; if (prev.placement?.[s.submissionId]) (set.placement ??= {})[s.submissionId] = prev.placement[s.submissionId]; set.verified = (set.verified ?? 0) + 1; } catch { pdf = null; }
       }
       if (!pdf && !sub.fromChat) {
         try {
           // Papers from an AI app were never read by Makdive: read them now so pen marks land beside the answers. When that is not possible
           // the marks go on a summary page after the untouched scan, and the lecturer is told.
-          let doc = await docFor(userId, examId, sub).catch(() => null);
+          let doc = await docFor(userId, examId, sub).catch(() => null); let notReadWhy = '';
           if (!doc) {
             const pagesOf = Array.from({ length: Math.max(1, sub.pages) }, (_, i) => ({ page: i + 1, source: 'recognition' as const, width: 1000, height: 1400, deskewDegrees: 0, transforms: [], quality: { score: 1, issues: [] } as any, elements: [], readingOrder: [], languages: [], notes: [], needsReview: false }));
             doc = { result: { pipelineVersion: 'none', file: { name: sub.fileName, sha256: sub.sha256, format: sub.mime === 'application/pdf' ? 'pdf' : 'image', totalPages: sub.pages }, pages: pagesOf, needsReview: false, model: null, usage: { input: 0, output: 0 }, limitations: ['not read by Makdive'] } } as any;
-            set.problems.push(`${s.candidateId}: Makdive has not read this handwriting, so the marks are on the summary page after the scan and not beside the answers.`);
+            notReadWhy = (await load(userId, examId).catch(() => null))?.submissions.find((x) => x.id === sub.id)?.reading?.message ?? 'Makdive has not read this handwriting yet.';
+            set.problems.push(`${s.candidateId}: the marks are on the summary page after the scan and not beside the answers. Why: ${notReadWhy}`);
           }
           const original = (await deps.fileStore.read(sub.fileId, userId)).data;
           // The marks were given without knowing where each answer sits on the page (an AI app marked from the pictures). Now that the paper is
@@ -1603,7 +1674,7 @@ export function createExamService(deps: ExamDeps) {
           if (!check.ok) throw new Error(`it failed its final check: ${check.problems.slice(0, 2).join('; ')}`);
           set.verified = (set.verified ?? 0) + 1;
           pdf = out.pdf;
-          const reasons = out.summaryOnly.length ? explainUnplaced(doc, drawRes, out.summaryOnly) : [];
+          const reasons = out.summaryOnly.length ? explainUnplaced(doc, drawRes, out.summaryOnly, (doc.result as { pipelineVersion?: string }).pipelineVersion === 'none' ? notReadWhy : undefined) : [];
           (set.placement ??= {})[s.submissionId] = { placed: out.placed, summaryOnly: out.summaryOnly, reasons };
           if (out.summaryOnly.length) set.problems.push(`${s.candidateId}: marks for ${out.summaryOnly.join(', ')} are on the summary page only. ${[...new Set(reasons.map((r) => r.reason))].join(' ')}`);
           set.candidatePdfs[s.submissionId] = (await deps.fileStore.put({ userId, name, mime: 'application/pdf', kind: 'pdf', data: pdf, ttlMs: RETENTION_MS })).id;
@@ -1611,11 +1682,11 @@ export function createExamService(deps: ExamDeps) {
           set.problems.push(`${s.candidateId}: the marked PDF could not be generated (${err instanceof Error ? err.message.slice(0, 120) : 'error'}).`);
         }
       }
-      set.candidatePdfStamps[s.submissionId] = pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections);
+      set.candidatePdfStamps[s.submissionId] = pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections, readKey(sub));
       if (pdf) { files.push({ path: `candidates/${name}`, data: pdf, kind: 'candidate_pdf' }); pdfPaths[s.submissionId] = `candidates/${name}`; }
       // The student's own marking report, built from the same stored marks and filed beside the marked paper.
       try {
-        const stamp = pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections); let rid = prev?.candidateReports?.[s.submissionId]; let rbuf: Buffer | null = null;
+        const stamp = pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections, readKey(sub)); let rid = prev?.candidateReports?.[s.submissionId]; let rbuf: Buffer | null = null;
         if (rid && prev?.candidateReportStamps?.[s.submissionId] === stamp) { try { rbuf = (await deps.fileStore.read(rid, userId)).data; } catch { rid = undefined; } } else rid = undefined;
         if (!rid || !rbuf) {
           const approved = res.questions.length > 0 && res.questions.every((q) => !!q.confirmed || !!q.override);
@@ -1713,7 +1784,7 @@ export function createExamService(deps: ExamDeps) {
     return {
       submission: { id: sub.id, candidateId: sub.candidateId, candidateName: sub.candidateName ?? null, fileName: sub.fileName, pages: sub.pages, state: sub.state, error: sub.error ?? null, identity: sub.identity },
       summary, result: res ? candidateReport(exam, summary!) : null,
-      markedPdf: set ? { fileId: set.candidatePdfs[sub.id], url: deps.fileStore.signedUrl(set.candidatePdfs[sub.id], 60 * 60 * 1000), resultRevision: set.resultRevision, stale: !res || set.candidatePdfStamps[sub.id] !== pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections) } : null,
+      markedPdf: set ? { fileId: set.candidatePdfs[sub.id], url: deps.fileStore.signedUrl(set.candidatePdfs[sub.id], 60 * 60 * 1000), resultRevision: set.resultRevision, stale: !res || set.candidatePdfStamps[sub.id] !== pdfStamp(res, (exam.preferences ?? DEFAULT_PREFERENCES).corrections, readKey(sub)) } : null,
     };
   }
 
@@ -2293,7 +2364,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    commonMistakesOf, consistencyOf, setNotifications, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
+    pageLines, submitPageReading, commonMistakesOf, consistencyOf, setNotifications, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }

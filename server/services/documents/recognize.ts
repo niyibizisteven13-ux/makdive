@@ -27,6 +27,8 @@ export interface RecognizedElement {
   handwritten: boolean;
   /** Language of this element: en, fr, rw (Kinyarwanda), mixed or unknown. */
   language: string;
+  /** The question number an AI app said this line belongs to (readings supplied by an AI app; Makdive's own reader leaves it unset). */
+  assignedQuestion?: string;
 }
 
 export interface RecognizedPage {

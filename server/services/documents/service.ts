@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { FileStore } from '../ai/files/FileStore.js';
 import { FileJobQueue, JobError, type FileJob } from '../ai/jobs/fileJobQueue.js';
 import { StructuredOutputError } from '../ai/llm/structuredJson.js';
@@ -208,7 +208,13 @@ export function createDocumentService(deps: DocumentDeps) {
     return rec ? documentText(rec.result, rec.corrections) : null;
   }
 
-  return { submit, get, correct, ask, text, runJob, buildReport, recognizeCached };
+  /** Saves a reading that was supplied from outside (an AI app's transcription with Makdive's own positions). A new record, or a replacement of the one given. */
+  async function saveReading(userId: string, input: { id?: string; sourceFileId: string; result: DocumentResult }) {
+    if (input.id) { const u = await deps.store.update(input.id, userId, (r) => { r.result = input.result; }); if (u) return u; }
+    const id = randomUUID();
+    return deps.store.put(id, userId, { result: input.result, corrections: [], sourceFileId: input.sourceFileId } as Omit<DocumentRecord, keyof OwnedRecord>);
+  }
+  return { submit, get, correct, ask, text, runJob, buildReport, recognizeCached, saveReading };
 }
 
 export type DocumentService = ReturnType<typeof createDocumentService>;

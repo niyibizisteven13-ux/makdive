@@ -51,6 +51,12 @@ export function readLabel(text: string): { main?: string; sub?: string; rom?: st
   return null;
 }
 
+/** "2(b)", "2.b", "2b" or "2.b.ii" as written by an AI app for a line: the same parts a label written by the student gives. */
+function labelOfHint(hint: string): { main?: string; sub?: string; rom?: string } | null {
+  const k = questionKey(hint); if (!k) return null; const parts = k.split('.'); if (!parts[0]) return null;
+  return { main: parts[0], sub: parts[1]?.toLowerCase(), rom: parts[2]?.toLowerCase() };
+}
+
 export function matchAnswers(doc: DocumentResult, corrections: Array<{ elementId: string; text: string }>, scheme: MarkingScheme): MatchResult {
   const byKey = new Map(scheme.questions.map((q) => [questionKey(q.number), q.id]));
   const keys = [...byKey.keys()];
@@ -75,7 +81,7 @@ export function matchAnswers(doc: DocumentResult, corrections: Array<{ elementId
     const ordered = p.readingOrder.length ? p.readingOrder.map((id) => byId.get(id)!).filter(Boolean) : p.elements;
     for (const e of ordered) {
       const text = finalText(e, corrections);
-      const lab = readLabel(text);
+      const hint = (e as { assignedQuestion?: string }).assignedQuestion; const lab = hint ? labelOfHint(hint) ?? readLabel(text) : readLabel(text);
       let how: MatchedElement['how'] = current.length ? 'continued' : 'unassigned';
       let label: string | null = null;
       if (lab && !e.crossedOut) {
