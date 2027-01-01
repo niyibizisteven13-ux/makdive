@@ -27,7 +27,9 @@ async function paperLight(work: Buffer, w: number, h: number): Promise<{ data: U
   return { data: out, sw, sh };
 }
 
-export async function cleanScan(input: Buffer): Promise<CleanScan> {
+export type CleanLevel = 'off' | 'standard' | 'strong';
+
+export async function cleanScan(input: Buffer, level: CleanLevel = 'standard'): Promise<CleanScan> {
   const changes: string[] = [];
   const base = sharp(input, { limitInputPixels: 120_000_000 }).rotate().flatten({ background: '#ffffff' });
   const meta = await base.clone().metadata(); const sw0 = meta.width ?? 0, sh0 = meta.height ?? 0;
@@ -56,11 +58,11 @@ export async function cleanScan(input: Buffer): Promise<CleanScan> {
 
   // 2-3. contrast, size, sharpness
   let img = sharp(out, { raw: { width: w, height: h, channels: 3 } });
-  img = img.normalise({ lower: 0.5, upper: 99.5 });
+  img = level === 'strong' ? img.normalise({ lower: 2, upper: 98 }).linear(1.06, -10) : img.normalise({ lower: 0.5, upper: 99.5 });
   changes.push('raised contrast so faint writing is readable');
   let tw = w, th = h; const factor = TARGET_WIDTH / w;
   if (w < TARGET_WIDTH) { tw = TARGET_WIDTH; th = Math.round(h * factor); img = img.resize(tw, th, { kernel: 'lanczos3', fit: 'fill' }); changes.push(`enlarged smoothly from ${w} to ${tw} px wide`); }
-  const sigma = factor > 1.6 ? 1.2 : factor > 1.15 ? 0.9 : 0.6;
+  const sigma = (factor > 1.6 ? 1.2 : factor > 1.15 ? 0.9 : 0.6) * (level === 'strong' ? 1.3 : 1);
   img = img.sharpen({ sigma, m1: 0.5, m2: factor > 1.3 ? 2.2 : 1.4 });
   const jpeg = await img.jpeg({ quality: 90, mozjpeg: true, chromaSubsampling: '4:4:4' }).toBuffer();
   return { jpeg, width: tw, height: th, changes, sourceWidth: sw0, sourceHeight: sh0 };

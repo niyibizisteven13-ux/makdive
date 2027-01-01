@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { cleanScan } from './scanClean.js';
+import { cleanScan, type CleanLevel } from './scanClean.js';
 import fontkit from '@pdf-lib/fontkit';
 import { PEN_FONT_TTF_BASE64 } from './penFont.js';
 import { LineCapStyle, PDFArray, PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
@@ -79,13 +79,13 @@ function stripActiveContent(page: PDFPage) {
 /** Every photographed page is set at this width (an A4 sheet), whatever the phone's resolution, so the marks look the same size on every paper. */
 const PAGE_WIDTH_PT = 595;
 
-async function imagesToPdf(images: Buffer[]): Promise<PDFDocument> {
+async function imagesToPdf(images: Buffer[], level: CleanLevel = 'standard'): Promise<PDFDocument> {
   const doc = await PDFDocument.create();
   for (const img of images) {
     // The marked copy is made from a cleaned version of the photo (even light, clear contrast, standard size). The stored original is never changed.
     // Shape is kept exactly, so the marks line up. If cleaning ever fails, the plain photo is used: a page is never lost.
     let jpg: Buffer; let width = 1000, height = 1400;
-    try { const c = await cleanScan(img); jpg = c.jpeg; width = c.width; height = c.height; }
+    try { if (level === 'off') throw new Error('cleanup off'); const c = await cleanScan(img, level); jpg = c.jpeg; width = c.width; height = c.height; }
     catch { jpg = await sharp(img, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).jpeg({ quality: 88 }).toBuffer(); const m = await sharp(jpg).metadata(); width = m.width ?? 1000; height = m.height ?? 1400; }
     const emb = await doc.embedJpg(jpg);
     const w = PAGE_WIDTH_PT, h = (PAGE_WIDTH_PT * height) / width;
@@ -95,7 +95,7 @@ async function imagesToPdf(images: Buffer[]): Promise<PDFDocument> {
 }
 
 /** Copies the source pages into a fresh document (no catalog-level actions survive). */
-async function sourcePages(original: Buffer, fileName: string, maxPages: number): Promise<{ doc: PDFDocument; rebuilt: boolean }> {
+async function sourcePages(original: Buffer, fileName: string, maxPages: number, level: CleanLevel = 'standard'): Promise<{ doc: PDFDocument; rebuilt: boolean }> {
   const isPdf = original.subarray(0, 5).toString('latin1') === '%PDF-';
   if (isPdf) {
     try {
@@ -109,7 +109,7 @@ async function sourcePages(original: Buffer, fileName: string, maxPages: number)
     }
   }
   const { pages } = await loadPages(original, fileName, { maxPages });
-  return { doc: await imagesToPdf(pages.map((p) => p.image)), rebuilt: true };
+  return { doc: await imagesToPdf(pages.map((p) => p.image), level), rebuilt: true };
 }
 
 function drawSymbol(page: PDFPage, kind: MarkSymbol | 'review', x: number, y: number, size: number, rot: number) {
@@ -151,12 +151,14 @@ export interface AnnotateInput {
    * the report, the workbook and the chat.
    */
   summaryPage?: 'auto' | 'always';
+  /** How strongly a photographed page is cleaned up (default 'standard'). */
+  cleanup?: CleanLevel;
 }
 
 export interface AnnotateOutput { pdf: Buffer; placed: number; summaryOnly: string[]; rebuilt: boolean; /** Pages of the script itself (before the summary pages). */ sourcePages: number }
 
 export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutput> {
-  const { doc: out, rebuilt } = await sourcePages(input.original, input.fileName, input.maxPages ?? 50);
+  const { doc: out, rebuilt } = await sourcePages(input.original, input.fileName, input.maxPages ?? 50, input.cleanup ?? 'standard');
   const font = await out.embedFont(StandardFonts.Helvetica);
   const bold = await out.embedFont(StandardFonts.HelveticaBold);
   const italic = await out.embedFont(StandardFonts.HelveticaOblique);

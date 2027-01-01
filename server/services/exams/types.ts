@@ -287,6 +287,8 @@ export interface ExamRecord extends OwnedRecord {
   pages?: PageEntry[];
   /** Set when the lecturer archived this examination: hidden from the active lists, read-only, kept for years. */
   archivedAt?: string;
+  /** How strongly photographed pages are cleaned up in the marked copy. The lecturer (or the AI chat, for the lecturer) chooses; the original is never changed. Default 'standard'. */
+  scanCleanup?: 'off' | 'standard' | 'strong';
   passPercent: number;
   questionPaper: { fileId: string; name: string; documentId?: string } | null;
   schemes: SchemeVersion[];

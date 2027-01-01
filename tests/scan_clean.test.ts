@@ -44,3 +44,10 @@ test('marked copies are built from cleaned pages at one standard width', async (
   if ('error' in out) return; // the full marked-copy path is covered end to end by pen_marks.test.ts
   const doc = await PDFDocument.load(out.pdf); const first = doc.getPage(0).getSize(); assert.equal(Math.round(first.width), 595); assert.ok(Math.abs(first.height / first.width - 700 / 500) < 0.02);
 });
+
+test('the cleanup level is a real choice: strong lifts a dim, low-resolution photo further than standard, and the shape never changes', async () => {
+  const src = await badPhoto(420, 595); const std = await cleanScan(src, 'standard'), strong = await cleanScan(src, 'strong');
+  assert.equal(std.width, strong.width); assert.equal(std.height, strong.height);
+  const a = await stats(std.jpeg, { left: 150, top: 330, width: 900, height: 120 }), b = await stats(strong.jpeg, { left: 150, top: 330, width: 900, height: 120 });
+  assert.ok(b.min <= a.min, `strong keeps writing at least as dark (${b.min} vs ${a.min})`); assert.notDeepEqual(std.jpeg, strong.jpeg);
+});

@@ -1205,7 +1205,7 @@ export function createExamService(deps: ExamDeps) {
               await mutate(userId, examId, (e) => { const r = e.results[sub.id]; if (r) r.questions = r.questions.map((q) => (q.mappedElementIds.length ? q : { ...q, mappedElementIds: m.questions[q.questionId]?.elementIds ?? [] })); }).catch(() => undefined);
             }
           }
-          const draw = () => annotateScript({ original, fileName: sub.fileName, doc: doc.result, result: drawRes, summary: s, scheme, summaryPage: 'always', meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
+          const draw = () => annotateScript({ cleanup: exam.scanCleanup ?? 'standard', original, fileName: sub.fileName, doc: doc.result, result: drawRes, summary: s, scheme, summaryPage: 'always', meta: { examTitle: exam.title, examId: exam.id, runId: res.runId, resultRevision: exam.resultRevision, generatedAt }, maxPages: deps.maxPages, released: isReleased(res), corrections: (exam.preferences ?? DEFAULT_PREFERENCES).corrections });
           // Reopen, render and match the PDF to the stored marks before anyone can download it; one redraw on failure.
           let out = await draw();
           const expect = { candidateId: s.candidateId, revision: exam.resultRevision, sourcePages: out.sourcePages, total: s.total, maxTotal: s.maxTotal, placedMarks: out.placed };

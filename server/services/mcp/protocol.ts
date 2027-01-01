@@ -24,6 +24,8 @@ export interface McpTool<S extends z.ZodType = z.ZodType> {
   input: S;
   /** Advertised so clients can skip confirmation prompts for read-only tools. A tool that saves anything sets this to false. */
   readOnly: boolean;
+  /** True for a change students can see or that cannot be quietly undone (for example releasing results). ChatGPT then asks the lecturer to confirm. */
+  destructive?: boolean;
   /** Extra tool metadata sent to the client as `_meta` (for example, which inputs are files ChatGPT attaches). */
   meta?: Record<string, unknown>;
   run(args: z.infer<S>, who: McpPrincipal): Promise<unknown>;
@@ -66,7 +68,7 @@ export function createMcpHandler(tools: readonly McpTool[], info: McpServerInfo,
       case 'tools/list':
         return { jsonrpc: '2.0', id, result: { tools: visible(who).map((t) => ({
           name: t.name, title: t.title, description: t.description, inputSchema: jsonSchemaOf(t.input),
-          annotations: { readOnlyHint: t.readOnly, destructiveHint: false, idempotentHint: t.readOnly, openWorldHint: false },
+          annotations: { readOnlyHint: t.readOnly, destructiveHint: !!t.destructive, idempotentHint: t.readOnly, openWorldHint: false },
           ...(t.meta ? { _meta: t.meta } : {}),
         })) } };
       case 'resources/list':
