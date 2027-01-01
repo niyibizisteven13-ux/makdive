@@ -164,3 +164,15 @@ test('BUILT-IN WORKFLOW SKILLS: five whole operations built from existing tools,
   assert.equal((await call('makdive_run_skill', { name: 'quality_assurance', params: { examId } }, other)).stages?.find((s: any) => s.stage === 'examination')?.status, 'blocked', 'another lecturer cannot read this exam through a skill');
   assert.match((await call('makdive_run_skill', { name: 'quality_assurance', params: {} })).error, /Missing parameters: examId/);
 });
+
+test('the reading bridge tools are served, described, scoped and wired to the reading service (not a stub)', async () => {
+  const listed = (await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, who) as any).body.result.tools;
+  for (const n of ['makdive_get_page_lines', 'makdive_submit_page_reading', 'makdive_restore_exam', 'makdive_finish_marking', 'makdive_explain_annotations']) assert.ok(listed.some((t: any) => t.name === n), `${n} is served`);
+  const get = listed.find((t: any) => t.name === 'makdive_get_page_lines'), put = listed.find((t: any) => t.name === 'makdive_submit_page_reading');
+  assert.equal(get.annotations.readOnlyHint, true); assert.equal(put.annotations.readOnlyHint, false); assert.deepEqual(get.inputSchema.required.sort(), ['examId', 'page', 'registrationNumber']); assert.ok(put.inputSchema.required.includes('lines'));
+  assert.match(put.description, /never fix or complete it/);
+  // called on an exam that is not this lecturer's, both refuse (the handlers really run the service's ownership checks)
+  assert.ok((await rawCall('makdive_get_page_lines', { examId, registrationNumber: 'REG001', page: 1 }, other)).isError); assert.ok((await rawCall('makdive_submit_page_reading', { examId, registrationNumber: 'REG001', page: 1, lines: [] }, other)).isError);
+  // on this lecturer's own exam the handlers reach the service, which answers about the real script
+  const own = await rawCall('makdive_get_page_lines', { examId, registrationNumber: 'REG001', page: 9 }); assert.match(own.content[0].text, /does not exist|not read|page/i);
+});
