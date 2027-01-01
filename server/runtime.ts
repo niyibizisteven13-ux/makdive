@@ -99,6 +99,10 @@ export const platformDeps = {
   release: (u: string, examId: string, refs: string[] | 'all') => examService.release(u, examId, refs).then((r: any) => ({ released: r.released as string[], skipped: r.skipped as Array<{ candidateId: string; reason: string }> })),
   setCleanup: async (u: string, examId: string, level: 'off' | 'standard' | 'strong') => { await examService.mutate(u, examId, (e) => { e.scanCleanup = level; }); await examService.requestExport(u, examId); },
 };
+export const workflowDeps = {
+  exams: examStore, appUrl: () => publicUrl(),
+  shareCounts: async (u: string) => { const m = new Map<string, number>(); for (const s of await shares.list(u)) if (!s.expired && !s.revoked) m.set(s.examId, (m.get(s.examId) ?? 0) + 1); return m; },
+};
 export const paperRebuild = async (u: string, examId: string) => { await examService.requestExport(u, examId); };
 
 /** Notebooks: a person's sources, passages and cited notes (kept five years after the last change). */
