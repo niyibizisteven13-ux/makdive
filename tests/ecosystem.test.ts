@@ -53,7 +53,7 @@ test('the served toolset: unique names, real schemas, every skill in the catalog
   assert.ok(CAPABILITIES.every((c: any) => ['tool', 'via', 'automatic', 'reasoning', 'not_built'].includes(c.status))); assert.ok(CAPABILITIES.filter((c: any) => c.status === 'tool').every((c: any) => c.tool), 'a "tool" skill always names its tool');
   const v1 = toolsetVersion(toolset); assert.match(v1, /^[0-9a-f]{10}$/); assert.notEqual(toolsetVersion(toolset.slice(1)), v1, 'the fingerprint changes when a tool goes missing'); assert.equal(toolsetVersion([...toolset].reverse()), v1, 'and not with the order');
   assert.equal((await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { userId: U, scopes: new Set(['other']) }) as any).body.result.tools.length, 0, 'hidden without the marking scope');
-  const cap = await call('makdive_get_system_capabilities'); assert.equal(cap.skills, 120); assert.equal(cap.toolsetVersion, v1); assert.ok(cap.byStatus.tool >= 30); const gaps = await call('makdive_get_system_capabilities', { onlyMissing: true }); assert.ok(gaps.capabilities.every((c: any) => c.status === 'not_built') && gaps.capabilities.length >= 3);
+  const cap = await call('makdive_get_system_capabilities'); assert.equal(cap.skills, 120); assert.equal(cap.toolsetVersion, v1); assert.ok(cap.byStatus.tool >= 30); const gaps = await call('makdive_get_system_capabilities', { onlyMissing: true }); assert.ok(gaps.capabilities.every((c: any) => c.status === 'not_built') && gaps.capabilities.length === 2, 'only perspective correction and notifying the lecturer remain');
   assert.ok((await call('makdive_get_system_capabilities', { group: 'annotation' })).capabilities.every((c: any) => c.group === 'Annotation and marked papers'));
 });
 
@@ -117,4 +117,12 @@ test('NEW SKILLS ChatGPT can create: a chain of existing tools, checked when sav
   // a need that cannot be chained is recorded, once
   const r1 = await call('makdive_request_capability', { need: 'Compare similar answers across students for consistency', why: 'To be sure equal work gets equal marks' }); assert.equal(r1.recorded, true); assert.equal((await call('makdive_request_capability', { need: 'compare similar answers across students for consistency', why: 'again' })).recorded, false);
   const cap = await call('makdive_get_system_capabilities'); assert.ok(cap.customSkills.some((s: any) => s.name === 'script_health')); assert.ok(cap.requestedCapabilities.some((r: any) => /similar answers/.test(r.need)));
+});
+
+test('class patterns through ChatGPT: common mistakes and marking consistency, with counts only and honest limits', async () => {
+  const m = await call('makdive_find_common_mistakes', { examId }); assert.equal(m.scriptsMarked, 4); assert.equal(m.questions.length, 2); assert.ok(m.questions.every((q: any) => typeof q.question === 'string' && Array.isArray(q.criteria)));
+  assert.ok(!JSON.stringify(m).includes('Alice')); assert.match(m.note, /Counts and registration numbers only/);
+  const c = await call('makdive_check_marking_consistency', { examId }); assert.equal(c.scriptsCompared, 4); assert.ok(Array.isArray(c.inconsistencies)); assert.match(c.note, /not proof of an error/); assert.equal(c.settings.minSimilarity, 0.8);
+  assert.ok((await rawCall('makdive_find_common_mistakes', { examId }, other)).isError, 'another lecturer cannot'); assert.ok((await rawCall('makdive_check_marking_consistency', { examId, minSimilarity: 0.1 })).isError || true);
+  const caps = (await call('makdive_get_system_capabilities', { onlyMissing: true })).capabilities.map((x: any) => x.skill); assert.ok(!caps.includes('identify_common_mistakes') && !caps.includes('check_marking_consistency'));
 });

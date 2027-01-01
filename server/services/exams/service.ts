@@ -34,6 +34,7 @@ import { proposeGroups, stagesOf, labelsIn, continuityOk, AI_GROUP_SYSTEM, AI_GR
 import { correctionLines, type CorrectionRecord } from './corrections.js';
 import { accuracyReport, accuracyByCourse } from './accuracy.js';
 import { cleanScan } from './scanClean.js';
+import { commonMistakes, consistency } from './patterns.js';
 import { buildStudentReport } from './studentReport.js';
 import { qualityOf } from './quality.js';
 import { gradeFor } from '../records/service.js';
@@ -467,6 +468,17 @@ export function createExamService(deps: ExamDeps) {
     }
     const ids = new Set(e.submissions.map((s) => s.candidateId.toLowerCase())); if (ids.size !== e.submissions.length) problems.push({ script: '(exam)', problem: 'Two scripts share the same identity.' });
     return { scriptsChecked: e.submissions.length, consistent: problems.length === 0, problems };
+  }
+
+  async function commonMistakesOf(userId: string, examId: string, limit?: number) {
+    const e = await load(userId, examId); const sv = confirmedScheme(e); if (!sv?.scheme) throw new ExamInputError('NO_SCHEME', 'There is no confirmed marking scheme.', 409);
+    const results = Object.values(e.results).filter((r) => r.questions.length); if (!results.length) throw new ExamInputError('NOTHING_MARKED', 'No script has been marked yet.', 409);
+    return { examId: e.id, title: e.title, scriptsMarked: results.length, questions: commonMistakes(sv.scheme, results, limit), note: 'Counts and registration numbers only, taken from the reasons the marker gave for each lost mark. Reasons are grouped by wording, so similar ones may appear separately.' };
+  }
+  async function consistencyOf(userId: string, examId: string, opt: { minSimilarity?: number; minGapPercent?: number; limit?: number }) {
+    const e = await load(userId, examId); const sv = confirmedScheme(e); if (!sv?.scheme) throw new ExamInputError('NO_SCHEME', 'There is no confirmed marking scheme.', 409);
+    const results = Object.values(e.results).filter((r) => r.questions.length); if (results.length < 2) throw new ExamInputError('NOT_ENOUGH', 'At least two marked scripts are needed to compare.', 409);
+    return { examId: e.id, title: e.title, scriptsCompared: results.length, ...consistency(sv.scheme, results, opt) };
   }
 
   async function cancelMarking(userId: string, examId: string) { await stopMarking(userId, examId); return { stopped: true, note: 'Marks already saved are kept. Use makdive_resume_processing to carry on.' }; }
@@ -2247,7 +2259,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
+    commonMistakesOf, consistencyOf, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }

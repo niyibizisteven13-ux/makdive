@@ -116,6 +116,7 @@ export const ecosystemDeps = {
   integrity: (u: string, e: string) => examService.recordIntegrity(u, e),
   recordCheck: async (u: string, e: string, reg: string) => { try { const r = await records.student(u, reg); const en = r.entries.find((x) => x.examId === e); return en ? { inRecords: true, total: en.total, hasOriginal: en.hasOriginal, hasMarked: en.hasMarked, hasReport: en.hasReport } : { inRecords: false }; } catch { return { inRecords: false }; } },
   scripts: async (u: string, e: string) => { const ex = await examService.load(u, e); const list = examService.summaries(ex).list; return ex.submissions.map((s) => { const x = list.find((y) => y.submissionId === s.id); return { registrationNumber: s.candidateId, total: x ? x.total : null, marked: !!ex.results[s.id] }; }); },
+  mistakes: (u: string, e: string, limit?: number) => examService.commonMistakesOf(u, e, limit), consistency: (u: string, e: string, o: { minSimilarity?: number; minGapPercent?: number; limit?: number }) => examService.consistencyOf(u, e, o),
   remark: (u: string, e: string, r: string, q: string[] | null, reason: string) => examService.requestRemark(u, e, r, q, reason), cancel: (u: string, e: string) => examService.cancelMarking(u, e),
 };
 export const platformDeps = {

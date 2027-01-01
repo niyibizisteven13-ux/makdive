@@ -14,6 +14,7 @@ export interface EcosystemDeps {
   integrity: (u: string, e: string) => Promise<{ scriptsChecked: number; consistent: boolean; problems: Array<{ script: string; problem: string }> }>;
   recordCheck: (u: string, e: string, reg: string) => Promise<{ inRecords: boolean; total?: number | null; hasOriginal?: boolean; hasMarked?: boolean; hasReport?: boolean }>;
   scripts: (u: string, e: string) => Promise<Array<{ registrationNumber: string; total: number | null; marked: boolean }>>;
+  mistakes: (u: string, e: string, limit?: number) => Promise<unknown>; consistency: (u: string, e: string, o: { minSimilarity?: number; minGapPercent?: number; limit?: number }) => Promise<unknown>;
   remark: (u: string, e: string, r: string, questions: string[] | null, reason: string) => Promise<unknown>; cancel: (u: string, e: string) => Promise<unknown>;
 }
 const examId = z.string().min(1).max(100).describe('Examination id from makdive_list_exams');
@@ -49,6 +50,8 @@ export function ecosystemTools(d: EcosystemDeps): McpTool[] {
       return { scriptsChecked: base.scriptsChecked, consistent: problems.length === 0, problems };
     }),
     mk('makdive_request_remark', 'Ask Makdive to mark again', 'Asks Makdive\u2019s own marker to mark some or all questions of one script again, with a reason (for example the lecturer disagreed). The earlier marks are kept in the history. It does not replace a mark the lecturer set or confirmed.', z.object({ examId, registrationNumber: reg, questions: z.array(z.string().max(20)).max(60).optional().describe('Question numbers; leave out for all'), reason: z.string().min(3).max(300) }), (a, u) => d.remark(u, a.examId, a.registrationNumber, a.questions?.length ? a.questions : null, a.reason), { readOnly: false }),
+    mk('makdive_find_common_mistakes', 'Common mistakes across the class', 'For each question: which parts of the marking scheme students lost marks on most, how many lost them, and the reasons the marker gave, grouped by wording, with example registration numbers. Use it to report weak topics and what to reteach. Counts and registration numbers only, no student writing.', z.object({ examId, limit: z.number().int().min(1).max(10).optional().describe('Reasons per criterion, default 5') }), (a, u) => d.mistakes(u, a.examId, a.limit)),
+    mk('makdive_check_marking_consistency', 'Do similar answers get equal marks?', 'Compares the transcribed answers of different students to the same question and lists pairs whose wording is nearly the same but whose marks differ noticeably. Each is a reason to look again, not proof of a mistake. Look at both papers with makdive_get_script_page before changing anything, and use makdive_adjust_mark only with the lecturer\u2019s agreement.', z.object({ examId, minSimilarity: z.number().min(0.5).max(1).optional().describe('Default 0.8'), minGapPercent: z.number().min(5).max(100).optional().describe('Smallest mark difference, as a percent of the question, default 20'), limit: z.number().int().min(1).max(100).optional() }), (a, u) => d.consistency(u, a.examId, a)),
     mk('makdive_cancel_marking', 'Stop marking', 'Stops the marking that is running for an examination. Marks already saved are kept; carry on later with makdive_resume_processing.', ex, (a, u) => d.cancel(u, a.examId), { readOnly: false }),
   ];
 }
