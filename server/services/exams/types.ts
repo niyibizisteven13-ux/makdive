@@ -268,7 +268,7 @@ export interface ArtifactSet {
   candidatePdfStamps: Record<string, string>;
   /** Each student's separate marking report (PDF), and the result stamp it was built from. */
   /** Where each student's marks ended up on the marked paper, and the reason for any that are only on the summary page. */
-  placement?: Record<string, { placed: number; summaryOnly: string[]; reasons: Array<{ question: string; reason: string }> }>;
+  placement?: Record<string, { placed: number; summaryOnly: string[]; reasons: Array<{ question: string; reason: string }>; arrows?: number; labelled?: number }>;
   candidateReports?: Record<string, string>;
   candidateReportStamps?: Record<string, string>;
   problems: string[];

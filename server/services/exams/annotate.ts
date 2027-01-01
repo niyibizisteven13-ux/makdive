@@ -156,7 +156,7 @@ export interface AnnotateInput {
   cleanup?: CleanLevel;
 }
 
-export interface AnnotateOutput { pdf: Buffer; placed: number; summaryOnly: string[]; rebuilt: boolean; /** Pages of the script itself (before the summary pages). */ sourcePages: number }
+export interface AnnotateOutput { pdf: Buffer; placed: number; summaryOnly: string[]; /** Of the placed marks: how many are joined to their answer by an arrow, and how many sit in free space labelled with the question number. */ arrows: number; labelled: number; rebuilt: boolean; /** Pages of the script itself (before the summary pages). */ sourcePages: number }
 
 export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutput> {
   const { doc: out, rebuilt } = await sourcePages(input.original, input.fileName, input.maxPages ?? 50, input.cleanup ?? 'standard');
@@ -203,6 +203,15 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
         const q = off(origin, rx, size * 0.1);
         drawSymbol(page, 'review', q.x, q.y, size * 0.8, rot);
         page.drawText('?', { ...off(origin, rx + size * 0.25, size * 0.25), size: size * 0.6, font: bold, color: ORANGE, rotate: degrees(rot) });
+      }
+      if (it.leader) {
+        // A thin arrow from the mark to the writing it refers to, for when the mark could not sit right beside it.
+        const mx0 = it.fx, mx1 = it.fx + it.w, my0 = it.fy - it.h / 2, my1 = it.fy + it.h / 2;
+        const sx = Math.min(mx1, Math.max(mx0, it.leader.tx)), sy = Math.min(my1, Math.max(my0, it.leader.ty));
+        const from = at(sx, sy), to = at(it.leader.tx, it.leader.ty);
+        page.drawLine({ start: from, end: to, thickness: 0.9, color: RED });
+        const ang = Math.atan2(to.y - from.y, to.x - from.x), hl = 4.5;
+        for (const d of [0.45, -0.45]) page.drawLine({ start: to, end: { x: to.x - hl * Math.cos(ang + d), y: to.y - hl * Math.sin(ang + d) }, thickness: 0.9, color: RED });
       }
       placed++;
     } else if (it.kind === 'underline') {
@@ -283,7 +292,7 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
     text(q.marks === null ? `- / ${q.maxMarks}` : `${q.marks} / ${q.maxMarks}`, M + 75, 9.5, bold, color);
     text(q.status.replace('_', ' '), W - M - 90, 8, font, GREY);
     y -= 12;
-    if (summaryOnly.includes(q.number) && q.marks !== null) { text('Mark not placed on the page (answer location uncertain).', M + 120, 7, font, GREY); y -= 10; }
+    if (summaryOnly.includes(q.number) && q.marks !== null) { text('Mark listed here only: its answer could not be located, or the page has no free space near it.', M + 120, 7, font, GREY); y -= 10; }
     for (const l of lines) { ensure(10); text(l, M + 120, 8); y -= 10; }
     y -= 6;
   }
@@ -299,5 +308,5 @@ export async function annotateScript(input: AnnotateInput): Promise<AnnotateOutp
   out.setProducer('Makdive');
   out.setCreator('Makdive examination marking');
   out.setCreationDate(new Date(input.meta.generatedAt));
-  return { pdf: Buffer.from(await out.save()), placed, summaryOnly, rebuilt, sourcePages: pages.length };
+  return { pdf: Buffer.from(await out.save()), placed, summaryOnly, arrows: layout.items.filter((it) => it.kind === 'mark' && it.placed && it.how === 'arrow').length, labelled: layout.items.filter((it) => it.kind === 'mark' && it.placed && it.how === 'labelled').length, rebuilt, sourcePages: pages.length };
 }

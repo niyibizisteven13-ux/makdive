@@ -65,6 +65,8 @@ export const examService = createExamService({
   maxPages: markingLimits.maxPagesPerPaper,
   // No ceiling on scripts per exam unless EXAM_MAX_SCRIPTS is set. The daily allowance per account is separate (see usageLimit.ts).
   maxCandidates: Math.min(markingLimits.maxCandidates, num(process.env.EXAM_MAX_SCRIPTS, Number.MAX_SAFE_INTEGER)),
+  // Keeps records that already exist up to date with newly drawn papers. It never creates a student's record: that happens when the lecturer approves (or the whole-exam marking run files it).
+  afterExport: async (u, e) => { if ((await records.examsWithRecords(u)).some((x) => x.examId === e)) await records.syncExam(u, e); },
   notify: async (userId, ev) => { const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } }); if (!user?.email) return; const n = lecturerNotice(ev, `${publicUrl()}/exams/${ev.examId}`); await getEmailSender().send({ to: user.email, ...n }); },
   beforeAi: async (userId) => { const g = await markingAllowance(userId); if (!g.allowed) throw new JobError('MARKING_LIMIT', g.message ?? 'Daily marking limit reached.'); },
   onUsage: (userId, u) => { if (u.what === 'mark' || u.what === 'remark') void addScriptsMarked(userId).catch(() => undefined); },
@@ -95,7 +97,7 @@ export const shares = createShares({ store: shareStore, records, exams: examStor
   profile: async (u) => { const p = await account.profileOf(u); return { name: [p.title, p.displayName].filter(Boolean).join(' ') || null, institution: p.institution || null }; } });
 
 /** The marked paper shown inside the AI chat: signed picture addresses, question-to-page map, and the lecturer's own mark changes. */
-export const paperView = createPaperView({ records, exams: examStore, secret: getFileUrlSecret(), baseUrl: () => publicUrl() });
+export const paperView = createPaperView({ records, exams: examStore, secret: getFileUrlSecret(), baseUrl: () => publicUrl(), sync: (u, e) => records.syncExam(u, e) });
 export const paperAdjust = async (u: string, examId: string, reg: string, question: string, marks: number, reason: string) => {
   const r = await examService.overrideMark(u, examId, { submission: reg, question }, { marks, reason });
   const sub = examService.findSub(r.exam, reg); const s = currentSummaries(r.exam).summaries.find((x) => x.submissionId === sub?.id);

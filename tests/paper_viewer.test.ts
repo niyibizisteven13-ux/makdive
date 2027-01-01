@@ -91,3 +91,25 @@ test('changing a mark from the chat: checked against the scheme, recorded with t
   assert.equal((await examStore.get(examId, U)).results[sub.id].questions.find((x: any) => x.number === '1').override.marks, 3);
   await records.syncExam(U, examId); assert.ok(await wait(async () => { const r = await records.student(U, 'REG003'); return r.entries[0].total === 4; }, 20000), 'the record follows the new mark');
 });
+
+test('after new marks are drawn the viewer shows the NEW paper (the filed copy is refreshed on demand), and opening twice or at once gives the same answer', async () => {
+  const sub = (await examStore.get(examId, U)).submissions.find((s: any) => s.candidateId === 'REG003'); const before = (await show('REG003')).structuredContent;
+  await paperAdjust(U, examId, 'REG003', '1', 2, 'Rechecked the method'); await paperRebuild(U, examId);
+  assert.ok(await wait(async () => { const e = await examStore.get(examId, U); const a = e.artifacts.find((x: any) => x.status === 'ready'); return !!a && a.resultRevision === e.resultRevision; }), 'the paper was redrawn');
+  const art = (await examStore.get(examId, U)).artifacts.find((x: any) => x.status === 'ready'); const want = art.candidatePdfStamps[sub.id]; assert.notEqual(want, before.version);
+  const many = await Promise.all([1, 2, 3, 4].map(() => show('REG003'))); for (const m of many) { assert.equal(m.structuredContent.ready, true); assert.equal(m.structuredContent.state, 'ready'); }
+  assert.ok(many.some((m) => m.structuredContent.version === want), 'the new drawing is shown'); const again = (await show('REG003')).structuredContent; assert.equal(again.version, want); assert.equal(again.updating, undefined); assert.equal(again.questions.find((q: any) => q.number === '1').marks, 2, 'with the new mark');
+  assert.equal((await records.student(U, 'REG003')).entries[0].markedStamp, want, 'and the filed copy now matches what the exam drew');
+});
+
+test('a long multi-page paper opens promptly: the page count needs no drawing, and the last page is served', async () => {
+  const { PDFDocument } = await import('pdf-lib'); const doc = await PDFDocument.create();
+  for (let i = 1; i <= 14; i++) { const p = doc.addPage([595, 842]); p.drawImage(await doc.embedJpg(await sharp({ create: { width: 1240, height: 1754, channels: 3, background: { r: 250 - i, g: 248, b: 240 } } }).composite([{ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1754"><text x="100" y="200" font-size="60" fill="#223">page ${i} working ${i * 3}</text></svg>`) }]).jpeg({ quality: 90 }).toBuffer()), { x: 0, y: 0, width: 595, height: 842 }); }
+  await ext.addScriptFile(U, examId, { name: 'REG010.pdf', mime: 'application/pdf', data: Buffer.from(await doc.save()), registrationNumber: 'REG010' });
+  const crit = [{ criterionId: 'c1', awardedMarks: 2, reason: 'r' }]; await ext.proposeMarks(U, examId, { registrationNumber: 'REG010', questions: [{ questionId: '1', answerFound: false, evidenceElementIds: [], evidenceQuotes: [], criterionResults: [{ criterionId: 'c1', awardedMarks: 3, reason: 'r' }], feedback: 'ok', lostMarks: '', path: null, level: null, holisticMarks: null, confidence: 0.9 }, { questionId: '2', answerFound: false, evidenceElementIds: [], evidenceQuotes: [], criterionResults: crit, feedback: 'ok', lostMarks: '', path: null, level: null, holisticMarks: null, confidence: 0.9 }] });
+  await ext.finishMarking(U, examId); assert.ok(await wait(async () => { const e = await examStore.get(examId, U); const a = e.artifacts.find((x: any) => x.status === 'ready'); const s = e.submissions.find((x: any) => x.candidateId === 'REG010'); return !!a && a.resultRevision === e.resultRevision && !!a.candidatePdfs[s.id]; }, 60000));
+  const t0 = Date.now(); const r = (await show('REG010')).structuredContent; const ms = Date.now() - t0;
+  assert.equal(r.ready, true, JSON.stringify(r)); assert.equal(r.originalPages, 14); assert.equal(r.markedPages, 15, '14 scanned pages plus the summary page'); assert.ok(ms < 8000, `opened in ${ms} ms`);
+  const local = r.pagesUrl.replace('https://makdive.example.org', base()); const last = await fetch(`${local}/marked/15?w=640`); assert.equal(last.status, 200); assert.equal(last.headers.get('content-type'), 'image/jpeg'); assert.equal((await fetch(`${local}/marked/16?w=640`)).status, 404, 'a page that does not exist is not found, not a timeout');
+  const t1 = Date.now(); const second = (await show('REG010')).structuredContent; assert.equal(second.ready, true); assert.ok(Date.now() - t1 <= ms + 50, 'the second opening is no slower');
+});

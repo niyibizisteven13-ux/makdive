@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { singleFlight, withRetry, logPaper, newRequestId } from '../reliability.js';
 import { renderPdfPages } from '../ai/files/pdfPages.js';
 import { createHash } from 'node:crypto';
 import { marksCsv, marksWorkbook, fillClassList, type SheetRow, type SheetMeta } from './sheets.js';
@@ -229,14 +230,15 @@ export function createRecords(deps: RecordsDeps) {
     const e = r?.entries.find((x) => x.entryId === entryId);
     const id = which === 'original' ? e?.files.originalId : which === 'report' ? e?.files.reportId : e?.files.markedId;
     if (!r || !e || !id) throw new RecordsError('NOT_FOUND', which === 'original' ? 'The original paper was not stored (marked in a chat from photos).' : which === 'report' ? 'The marking report is not ready yet.' : 'The marked paper is not ready yet.', 404);
-    const f = await deps.files.read(id, userId).catch(() => null);
+    // A read that fails for a passing reason (busy disk, network storage) is tried again; a file that is simply not there is not.
+    const f = await withRetry(() => deps.files.read(id, userId), { tries: 3, baseMs: 120 }).then((r) => r.value).catch((err: { code?: string; message?: string }) => { if (/ENOENT|not found|expired|no such/i.test(`${err?.code} ${err?.message}`)) return null; throw err; });
     if (!f) throw new RecordsError('NOT_FOUND', 'This file is no longer available.', 404);
     const safe = `${r.registrationNumber}-${e.examTitle}-${which}`.replace(/[^\w.\-]+/g, '_').slice(0, 100);
     return { data: f.data, mime: f.meta.mime, filename: `${safe}.${f.meta.mime === 'application/pdf' ? 'pdf' : (f.meta.mime.split('/')[1] || 'bin')}` };
   }
 
   /** The stored paper as page pictures, so any phone or laptop can show it (embedded PDFs often do not show on phones). */
-  const pageCache = new Map<string, Buffer>();
+  const pageCache = new Map<string, Buffer>(); const flights = new Map<string, Promise<{ data: Buffer; count: number | undefined }>>(); const counts = new Map<string, number>();
   /**
    * `width` picks a size that suits the screen (a phone is sent a small picture, a zoomed laptop a large one) and `enhance` cleans a scan up for
    * reading: paper is brought to white, faint pencil is lifted and edges are sharpened. The student's own writing and the lecturer's marks are
@@ -247,6 +249,8 @@ export function createRecords(deps: RecordsDeps) {
     const width = PAGE_WIDTHS.includes(opts.width ?? 0) ? opts.width! : 1800; const enhance = !!opts.enhance;
     const key = `${userId}:${reg}:${entryId}:${which}:${page}:${f.data.length}:${width}:${enhance ? 'e' : 'p'}`;
     const hit = pageCache.get(key); if (hit) return { data: hit, count: undefined as number | undefined };
+    // Two windows (or a retry) asking for the same page while it is being drawn share one drawing.
+    return singleFlight(flights, key, async () => {
     let jpg: Buffer; let count = 1;
     if (f.mime === 'application/pdf') {
       const r = await renderPdfPages(f.data, { pages: [page], maxPages: 1, maxSide: width, scale: width > 1800 ? 3 : 2 });
@@ -256,13 +260,19 @@ export function createRecords(deps: RecordsDeps) {
       jpg = await sharp(f.data, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width, height: width, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
     }
     if (enhance) jpg = await sharp(jpg).normalise({ lower: 1, upper: 99 }).sharpen({ sigma: width <= 800 ? 0.5 : 0.8, m1: 0.6, m2: 1.5 }).jpeg({ quality: width <= 800 ? 80 : 86, mozjpeg: true }).toBuffer();
-    pageCache.set(key, jpg); if (pageCache.size > 40) pageCache.delete(pageCache.keys().next().value!);
+    pageCache.set(key, jpg); if (pageCache.size > 60) pageCache.delete(pageCache.keys().next().value!);
     return { data: jpg, count };
+    });
   }
   async function pageCountOf(userId: string, reg: string, entryId: string, which: 'original' | 'marked') {
+    // The page count comes from the PDF's own page list: no page is drawn (drawing a scan just to count pages was slow on first use and made the viewer time out).
+    // A stored file never changes, so the count is remembered by its id and the file is not even read again.
+    const r0 = await getRecord(userId, reg); const e0 = r0?.entries.find((x) => x.entryId === entryId); const fid = which === 'original' ? e0?.files.originalId : e0?.files.markedId; const ck = fid ? `${userId}:${fid}` : '';
+    if (ck && counts.has(ck)) return counts.get(ck)!;
     const f = await paper(userId, reg, entryId, which);
-    if (f.mime !== 'application/pdf') return 1;
-    return (await renderPdfPages(f.data, { pages: [1], maxPages: 1, maxSide: 200 })).total;
+    const n = f.mime !== 'application/pdf' ? 1 : (await PDFDocument.load(f.data, { updateMetadata: false, throwOnInvalidObject: false })).getPageCount();
+    if (ck) { counts.set(ck, n); if (counts.size > 500) counts.delete(counts.keys().next().value!); }
+    return n;
   }
 
   async function removeEntryFiles(userId: string, e: RecordEntry) { await dropFile(userId, e.files.originalId); await dropFile(userId, e.files.markedId); }

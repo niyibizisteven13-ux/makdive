@@ -53,6 +53,10 @@ export interface LayoutItem {
   /** Open review flags: drawn as an orange "?" in drafts and highlighted in the review screen. */
   flagged?: boolean;
   confidence?: MarkConfidence | null;
+  /** When the mark could not sit right beside its answer: the point on the answer it refers to (fractions of the page). A thin arrow is drawn from the mark to it. */
+  leader?: { tx: number; ty: number };
+  /** How a question's mark was placed: right beside its answer, with an arrow to it, or in free space with the question number on it. */
+  how?: 'beside' | 'arrow' | 'labelled';
 }
 
 export interface LayoutPage { page: number; aspect: number; reliable: boolean }
@@ -116,6 +120,58 @@ export function computeLayout(doc: DocumentResult, result: CandidateResult, tota
     && !(pageBoxes.get(page) ?? []).some((x) => overlaps(x, b)) && !(taken.get(page) ?? []).some((x) => overlaps(x, b));
   const take = (page: number, b: Box) => taken.set(page, [...(taken.get(page) ?? []), b]);
 
+  /**
+   * The best free place for a question's mark near its answer. In order of preference: right beside the answer (a little smaller if needed); otherwise the nearest free
+   * space with a thin arrow to the answer, provided the arrow crosses no other writing; otherwise the nearest free space with the question number in the label
+   * ("Q2 1/2"), which links it to the answer without pointing across other work. Only a page with no room at all sends the mark to the summary page.
+   */
+  function findSpot(a: { page: number; answer: Box[]; lineCentre: number; h: number; aspect: number; symbols: MarkSymbol[]; label: string; number: string; marks: number | null; maxMarks: number; flagged: boolean }):
+    { box: Box; symbols: MarkSymbol[]; w: number; label?: string; how: 'beside' | 'arrow' | 'labelled'; leader?: { tx: number; ty: number } } | null {
+    const one: MarkSymbol = a.marks !== null && a.marks >= a.maxMarks ? 'tick' : a.marks !== null && a.marks <= 0 ? 'cross' : 'half';
+    type V = { symbols: MarkSymbol[]; w: number; penalty: number; label?: string };
+    // The orange "?" that marks an unverified mark is drawn after the label, so it needs room too.
+    const extra = a.flagged ? 0.04 : 0;
+    const plain: V[] = [{ symbols: a.symbols, w: markWidth(a.symbols.length, a.label) + extra, penalty: 0 }];
+    if (a.symbols.length > 1) plain.push({ symbols: [one], w: markWidth(1, a.label) + extra, penalty: 0.03 });
+    plain.push({ symbols: [], w: markWidth(0, a.label) + extra, penalty: 0.06 });
+    const tagged = `Q${a.number} ${a.label}`; const numbered: V[] = [{ symbols: [one], w: markWidth(1, tagged) + extra, penalty: 0, label: tagged }, { symbols: [], w: markWidth(0, tagged) + extra, penalty: 0.03, label: tagged }];
+    const ans = { x0: Math.min(...a.answer.map((b) => b.x0)), y0: Math.min(...a.answer.map((b) => b.y0)), x1: Math.max(...a.answer.map((b) => b.x1)), y1: Math.max(...a.answer.map((b) => b.y1)) };
+    const gapTo = (b: Box, t: Box) => Math.hypot(Math.max(0, t.x0 - b.x1, b.x0 - t.x1), Math.max(0, t.y0 - b.y1, b.y0 - t.y1) * a.aspect);
+    const others = (pageBoxes.get(a.page) ?? []).filter((w) => !a.answer.some((t) => t.x0 === w.x0 && t.x1 === w.x1 && t.y0 === w.y0 && t.y1 === w.y1));
+    type C = { cost: number; box: Box; v: V; dist: number };
+    const scan = (variants: V[], ys: number[], step: number): C[] => {
+      const out: C[] = [];
+      for (const v of variants) for (const cy of ys) for (let x = 0.008; x + v.w <= RIGHT_LIMIT; x += step) {
+        const b = { x0: x, y0: cy - a.h / 2, x1: x + v.w, y1: cy + a.h / 2 };
+        if (!isFree(a.page, b)) continue;
+        const dist = Math.min(...a.answer.map((t) => gapTo(b, t))); const near = dist <= 0.03;
+        out.push({ cost: dist + v.penalty + (near ? 0 : 0.05) + Math.abs(cy - a.lineCentre) * a.aspect * 0.3, box: b, v, dist });
+      }
+      return out.sort((p, q) => p.cost - q.cost);
+    };
+    const near: number[] = []; for (let y = Math.max(a.h, ans.y0 - 0.05); y <= Math.min(1 - a.h, ans.y1 + 0.12); y += a.h * 0.45) near.push(y);
+    const whole: number[] = []; for (let y = a.h; y <= 1 - a.h; y += a.h * 0.6) whole.push(y);
+    let cands = scan(plain, near, 0.012); if (!cands.length) cands = scan(plain, whole, 0.02);
+    // Would an arrow from this mark to the answer run across someone else's writing?
+    const arrowOf = (c: C) => {
+      const cx = (c.box.x0 + c.box.x1) / 2, cy = (c.box.y0 + c.box.y1) / 2; let tgt = a.answer[0], bd = Infinity; for (const t of a.answer) { const d = gapTo(c.box, t); if (d < bd) { bd = d; tgt = t; } }
+      let tx = Math.min(tgt.x1, Math.max(tgt.x0, cx)), ty = Math.min(tgt.y1, Math.max(tgt.y0, cy));
+      if (cx < tgt.x0) tx = tgt.x0 - 0.004; else if (cx > tgt.x1) tx = tgt.x1 + 0.004;
+      if (cy < tgt.y0) ty = tgt.y0 - 0.003; else if (cy > tgt.y1) ty = tgt.y1 + 0.003;
+      const sx = Math.min(c.box.x1, Math.max(c.box.x0, tx)), sy = Math.min(c.box.y1, Math.max(c.box.y0, ty)); let clear = true;
+      for (let k = 1; k < 24 && clear; k++) { const px = sx + ((tx - sx) * k) / 24, py = sy + ((ty - sy) * k) / 24; if (others.some((w) => px > w.x0 && px < w.x1 && py > w.y0 && py < w.y1)) clear = false; }
+      return { clear, leader: { tx: clamp01(tx), ty: clamp01(ty) } };
+    };
+    for (const c of cands.slice(0, 400)) {
+      if (c.dist <= 0.03) return { box: c.box, symbols: c.v.symbols, w: c.v.w, how: 'beside' };
+      const ar = arrowOf(c); if (ar.clear) return { box: c.box, symbols: c.v.symbols, w: c.v.w, how: 'arrow', leader: ar.leader };
+    }
+    // Every nearby free space would need an arrow across other answers: put the mark in the nearest free space with the question number on it instead.
+    let tagCands = scan(numbered, near, 0.012); if (!tagCands.length) tagCands = scan(numbered, whole, 0.02);
+    const t = tagCands[0]; if (t) return { box: t.box, symbols: t.v.symbols, w: t.v.w, label: t.v.label, how: 'labelled' };
+    return null;
+  }
+
   const crossed = new Set(doc.pages.flatMap((p) => p.elements.filter((e) => e.crossedOut).map((e) => e.id)));
   const items: LayoutItem[] = [];
   for (const q of result.questions) {
@@ -153,6 +209,12 @@ export function computeLayout(doc: DocumentResult, result: CandidateResult, tota
           if (isFree(lastPage, b)) { mark.fy = y; mark.placed = true; take(lastPage, b); break; }
         }
       }
+      // The right margin is full or too narrow (full-width handwriting). Look for room anywhere near the answer: the left margin, the gaps around it, a smaller mark,
+      // and if it is not right beside the answer, a thin arrow from the mark to the answer. The mark only goes to the summary page when the page has no room at all.
+      if (!mark.placed) {
+        const spot = findSpot({ page: lastPage, answer: onPage, lineCentre, h, aspect, symbols: symbols, label, number: q.number, marks, maxMarks: q.maxMarks, flagged: base.flagged });
+        if (spot) { mark.symbols = spot.symbols; mark.w = spot.w; mark.fx = spot.box.x0; mark.fy = (spot.box.y0 + spot.box.y1) / 2; mark.placed = true; mark.how = spot.how; if (spot.label) mark.label = spot.label; if (spot.leader) mark.leader = spot.leader; take(lastPage, spot.box); }
+      }
     }
     items.push(mark);
     // Place criterion symbols against their cited working, using the same geometry in PDFs.
@@ -174,10 +236,12 @@ export function computeLayout(doc: DocumentResult, result: CandidateResult, tota
           symbols: [c.awardedMarks >= c.maxMarks ? 'tick' : c.awardedMarks <= 0 ? 'cross' : 'half'] });
       }
       if (steps.length === q.ai!.criterionResults.length) {
+        const kept = mark.how ? { fx: mark.fx, fy: mark.fy } : null; // a mark that found its place away from the answer (with an arrow) stays there
         mark.symbols = []; // Keep the question total, without duplicating the step symbols.
         mark.placed = false;
         for (const step of steps) { items.push(step); take(step.page, { x0: step.fx, x1: step.fx + step.w, y0: step.fy - step.h / 2, y1: step.fy + step.h / 2 }); }
-        for (let k = 1; k <= 12; k++) {
+        if (kept) { mark.w = markWidth(0, mark.label ?? label) + (base.flagged ? 0.04 : 0); const box = { x0: kept.fx, x1: kept.fx + mark.w, y0: kept.fy - mark.h / 2, y1: kept.fy + mark.h / 2 }; mark.fx = kept.fx; mark.fy = kept.fy; mark.placed = true; take(mark.page, box); }
+        else for (let k = 1; k <= 12; k++) {
           const y = mark.fy + k * mark.h;
           const box = { x0: mark.fx, x1: mark.fx + mark.w, y0: y - mark.h / 2, y1: y + mark.h / 2 };
           if (isFree(mark.page, box)) { mark.fy = y; mark.placed = true; take(mark.page, box); break; }

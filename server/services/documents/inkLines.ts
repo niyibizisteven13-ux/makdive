@@ -36,7 +36,7 @@ export async function detectInkLines(image: Buffer): Promise<InkLines> {
   for (let y = 0; y <= h; y++) { const hit = y < h && sm[y] >= on; if (hit) { if (start < 0) start = y; gap = 0; } else if (start >= 0) { gap++; if (gap > 2 || y === h) { bands.push({ y0: start, y1: y - gap }); start = -1; gap = 0; } } }
   // Tall symbols (fractions, brackets) split a line in two: join bands that sit closer together than half a typical line.
   const heights = bands.map((b) => b.y1 - b.y0 + 1).sort((a, b) => a - b); const typical = heights.length ? heights[Math.floor(heights.length / 2)] : 0;
-  const merged: typeof bands = []; for (const b of bands) { const last = merged[merged.length - 1]; if (last && b.y0 - last.y1 <= Math.max(2, typical * 0.35) && b.y1 - last.y0 <= typical * 2.6) last.y1 = b.y1; else merged.push({ ...b }); }
+  const merged: typeof bands = []; for (const b of bands) { const last = merged[merged.length - 1]; if (last && b.y0 - last.y1 <= Math.max(2, typical * 0.15) && b.y1 - last.y0 <= typical * 2.2) last.y1 = b.y1; else merged.push({ ...b }); }
   const lines: InkLine[] = [];
   for (const b of merged) {
     if (b.y1 - b.y0 + 1 < Math.max(5, h * 0.004)) continue;

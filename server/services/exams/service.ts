@@ -89,6 +89,8 @@ export interface ExamDeps {
   beforeAi?: (userId: string) => Promise<void>;
   /** Tells the lecturer something happened (an email). Counts only, never student details. May throw; the service never lets that affect marking. */
   notify?: (userId: string, event: LecturerEvent) => Promise<void>;
+  /** Called after new marked papers have been drawn, so the student records can file them. Failures are logged and never affect marking. */
+  afterExport?: (userId: string, examId: string) => Promise<unknown>;
   candidateConcurrency?: number;
   /** Time a marking job works before handing over to a continuation job (stays under the queue deadline). */
   segmentBudgetMs?: number;
@@ -1398,6 +1400,7 @@ export function createExamService(deps: ExamDeps) {
       else emit(x, { runId, jobId: job.id, type: 'job_completed', progress: runProgress(x, runId), message: `Marking finished: ${subs.length - failedN} of ${subs.length} scripts marked${review ? `, ${review} with items to review` : ''}${failedN ? `, ${failedN} could not be marked` : ''}.${timing(subs, r)} Marks stay provisional until you confirm them.`, data: { state: r.state, credits: r.credits ?? null, pages: subs.filter((s) => s.state !== 'failed').reduce((a, s) => a + s.pages, 0), seconds: r.startedAt ? Math.round((Date.parse(r.finishedAt!) - Date.parse(r.startedAt)) / 1000) : null, marked: subs.length - failedN, review, failed: failedN, artifactError: artifactError ? artifactError.slice(0, 160) : null } });
     });
     const r = e.runs.find((y) => y.id === runId)!;
+    void Promise.resolve(deps.afterExport?.(userId, examId)).catch((err: unknown) => console.warn('[records] filing marked papers failed:', err instanceof Error ? err.message : err));
     void announce(userId, examId, `marking_finished:${runId}`, (x) => { const subs = x.submissions.filter((s) => r.submissionIds.includes(s.id)); return { type: 'marking_finished', examId, title: x.title, scripts: subs.length, marked: subs.filter((s) => s.state !== 'failed').length, failed: subs.filter((s) => s.state === 'failed').length, needAttention: subs.filter((s) => s.state === 'completed_with_warnings').length, papersReady: !!set && Object.keys(set.candidatePdfs).length > 0 }; });
     return { examId, runId, state: r.state, artifactError };
   }
@@ -1675,7 +1678,7 @@ export function createExamService(deps: ExamDeps) {
           set.verified = (set.verified ?? 0) + 1;
           pdf = out.pdf;
           const reasons = out.summaryOnly.length ? explainUnplaced(doc, drawRes, out.summaryOnly, (doc.result as { pipelineVersion?: string }).pipelineVersion === 'none' ? notReadWhy : undefined) : [];
-          (set.placement ??= {})[s.submissionId] = { placed: out.placed, summaryOnly: out.summaryOnly, reasons };
+          (set.placement ??= {})[s.submissionId] = { placed: out.placed, summaryOnly: out.summaryOnly, reasons, arrows: out.arrows, labelled: out.labelled };
           if (out.summaryOnly.length) set.problems.push(`${s.candidateId}: marks for ${out.summaryOnly.join(', ')} are on the summary page only. ${[...new Set(reasons.map((r) => r.reason))].join(' ')}`);
           set.candidatePdfs[s.submissionId] = (await deps.fileStore.put({ userId, name, mime: 'application/pdf', kind: 'pdf', data: pdf, ttlMs: RETENTION_MS })).id;
         } catch (err) {
@@ -1752,6 +1755,7 @@ export function createExamService(deps: ExamDeps) {
   async function runExportJob(job: FileJob<ExportJobPayload>, ctx: JobContext) {
     await ctx.progress('generating annotated papers, report and workbook', 10);
     const set = await generateArtifacts(job.ownerId, job.payload.examId);
+    void Promise.resolve(deps.afterExport?.(job.ownerId, job.payload.examId)).catch((err: unknown) => console.warn('[records] filing marked papers failed:', err instanceof Error ? err.message : err));
     void announce(job.ownerId, job.payload.examId, 'papers_ready', (x) => ({ type: 'papers_ready', examId: x.id, title: x.title, papers: Object.keys(set.candidatePdfs).length }));
     return { examId: job.payload.examId, artifactId: set.id, resultRevision: set.resultRevision };
   }

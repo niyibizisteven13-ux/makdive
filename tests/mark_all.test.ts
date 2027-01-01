@@ -507,3 +507,60 @@ test('READING BRIDGE: with no reader on the server, the AI app gives the words a
   // 8. another exam's script is never touched: the reading lives on this script only
   assert.equal((await examStore.get(examId, U)).submissions.length, 1);
 });
+
+test('CROWDED PAGE (the ECO2131 case): full-width handwriting leaves no margin, yet every mark is placed near its own answer, never over writing, with an arrow where it cannot sit beside it', { timeout: 240_000 }, async () => {
+  const { scribblePdf } = await import('./scribblePage.ts'); const { computeLayout, elementBoxes } = await import('../server/services/exams/layout.js'); const { createExternalMarking } = await import('../server/services/exams/external.js');
+  const q2 = new FileJobQueue({ storageDir: path.join(root, 'jobs-crowded'), concurrency: 2, retryDelayMs: 20, maxActivePerUser: 5 }); test.after(async () => { await q2.stop(); });
+  const bare = createExamService({ fileStore, queue: q2, store: examStore, documents, agent: () => ({ ...target, supportsVision: false }), visionAvailable: () => false, candidateConcurrency: 1 } as any);
+  // Writing from edge to edge: the right margin is gone and the left one is a sliver. Answers are grouped with small gaps between questions.
+  const Q = [[150, 200], [300, 350, 400], [550, 600], [750, 800]]; const ROWS = Q.flat().map((y) => ({ y, x0: 22, x1: 978, h: 40 }));
+  const made = await bare.createExam(U, { title: 'crowded page' }); const examId = made.id; await bare.setSchemeJson(U, examId, SCHEME as any, { confirm: true }); await examStore.update(examId, U, (e: any) => { e.externalAi = { enabled: true }; });
+  await bare.addSubmissions(U, examId, [{ name: 'c.pdf', buffer: await scribblePdf(ROWS, 2), mime: 'application/pdf' }], [{ fileName: 'c.pdf', candidateId: REG }]);
+  const crit = (q: string, n: number) => [{ criterionId: `${q}-A`, awardedMarks: n, reason: 'r' }];
+  const ext = createExternalMarking({ store: examStore, documents, pageImage: (u: string, e: string, r: string, p: number) => bare.pageImage(u, e, r, p), requestExport: async (u: string, e: string) => { const r = await bare.requestExport(u, e); return { fresh: r.fresh }; }, readScript: (u: string, e: string, sid: string) => bare.readScript(u, e, sid) as never, processing: (u: string, e: string) => bare.processing(u, e) } as any);
+  await ext.proposeMarks(U, examId, { registrationNumber: REG, questions: ['Q1', 'Q2', 'Q3', 'Q4'].map((q, i) => ({ questionId: q, answerFound: true, evidenceElementIds: [], evidenceQuotes: [], criterionResults: crit(q, [2, 1, 2, 0][i]), feedback: 'f', lostMarks: '', confidence: 0.9 })) as any });
+  const lines = await bare.pageLines(U, examId, REG, 1); assert.equal(lines.lines.length, ROWS.length, JSON.stringify(lines.lines.length));
+  const qn = Q.flatMap((g, i) => g.map(() => String(i + 1)));
+  await bare.submitPageReading(U, examId, REG, 1, { lines: lines.lines.map((l: any, i: number) => ({ id: l.id, text: `row ${i + 1} of the answer`, question: qn[i] })) });
+  await bare.requestExport(U, examId); const end = Date.now() + 90000; let art: any; while (Date.now() < end) { const e = await examStore.get(examId, U); art = e.artifacts.find((a: any) => a.status === 'ready' && a.resultRevision === e.resultRevision); if (art) break; await new Promise((r) => setTimeout(r, 300)); }
+  assert.ok(art, 'drawn'); const ex = await examStore.get(examId, U); const sid = ex.submissions[0].id; const pl = art.placement[sid]; assert.equal(pl.summaryOnly.length, 0, JSON.stringify(pl)); assert.equal(pl.placed, 4);
+  // the layout itself: where each mark is, against where the writing is
+  const doc = await documents.get(U, ex.submissions[0].documentId); const res = ex.results[sid]; const sum = { total: 5, maxTotal: 8 };
+  const lay = computeLayout(doc!.result, res, sum); const marks = lay.items.filter((i: any) => i.kind === 'mark'); const writing = elementBoxes(doc!.result)[0].elements.map((e: any) => e.box);
+  assert.equal(marks.length, 4); for (const m of marks as any[]) { assert.ok(m.placed, `question ${m.number} is placed`); const b = { x0: m.fx, x1: m.fx + m.w, y0: m.fy - m.h / 2, y1: m.fy + m.h / 2 }; assert.ok(b.x0 >= 0.005 && b.x1 <= 0.995 && b.y0 >= 0.005 && b.y1 <= 0.995, `question ${m.number} is on the page`); for (const w of writing) assert.ok(!(b.x0 < w.x1 && b.x1 > w.x0 && b.y0 < w.y1 && b.y1 > w.y0), `question ${m.number}'s mark does not cover writing`); }
+  for (let i = 0; i < marks.length; i++) for (let j = i + 1; j < marks.length; j++) { const a: any = marks[i], b: any = marks[j]; assert.ok(!(a.fx < b.fx + b.w && a.fx + a.w > b.fx && a.fy - a.h / 2 < b.fy + b.h / 2 && a.fy + a.h / 2 > b.fy - b.h / 2), 'marks do not overlap each other'); }
+  // each mark is near its own answer
+  (marks as any[]).forEach((m, i) => { const g = Q[i].map((y) => y / 1400); const top = Math.min(...g), bottom = Math.max(...g) + 40 / 1400; const d = Math.max(0, top - m.fy, m.fy - bottom) ; assert.ok(d < 0.12, `question ${m.number}'s mark is within ${d.toFixed(3)} of its answer`); });
+  const out = (await fileStore.read(art.candidatePdfs[sid], U)).data; if (process.env.KEEP_PDF_CROWDED) await fs.writeFile(process.env.KEEP_PDF_CROWDED, out);
+  for (const r of ROWS) assert.equal(await redIn(out, 1, { x0: r.x0 / 1000 + 0.004, y0: r.y / 1400 + 0.004, x1: r.x1 / 1000 - 0.004, y1: (r.y + 30) / 1400 }), 0, 'nothing is drawn over the handwriting');
+  assert.equal((await PDFDocument.load(out)).getPageCount(), 2, 'one scanned page plus the summary'); assert.ok(!(await pdfText(out)).includes('Mark listed here only'), 'nothing was left to the summary page');
+});
+
+test('PACKED PAGE: edge-to-edge writing with no gaps at all: marks go to the nearest free space, joined to their answer by an arrow or carrying the question number, never over writing', { timeout: 240_000 }, async () => {
+  const { scribblePdf } = await import('./scribblePage.ts'); const { computeLayout, elementBoxes } = await import('../server/services/exams/layout.js'); const { createExternalMarking } = await import('../server/services/exams/external.js');
+  const q2 = new FileJobQueue({ storageDir: path.join(root, 'jobs-packed'), concurrency: 2, retryDelayMs: 20, maxActivePerUser: 5 }); test.after(async () => { await q2.stop(); });
+  const bare = createExamService({ fileStore, queue: q2, store: examStore, documents, agent: () => ({ ...target, supportsVision: false }), visionAvailable: () => false, candidateConcurrency: 1 } as any);
+  // Writing from edge to edge: the right margin is gone and the left one is a sliver. Answers are grouped with small gaps between questions.
+  const Q = [[150, 195], [240, 285, 330], [375, 420], [465, 510]]; const ROWS = Q.flat().map((y) => ({ y, x0: 22, x1: 978, h: 38 }));
+  const made = await bare.createExam(U, { title: 'packed page' }); const examId = made.id; await bare.setSchemeJson(U, examId, SCHEME as any, { confirm: true }); await examStore.update(examId, U, (e: any) => { e.externalAi = { enabled: true }; });
+  await bare.addSubmissions(U, examId, [{ name: 'c.pdf', buffer: await scribblePdf(ROWS, 3), mime: 'application/pdf' }], [{ fileName: 'c.pdf', candidateId: REG }]);
+  const crit = (q: string, n: number) => [{ criterionId: `${q}-A`, awardedMarks: n, reason: 'r' }];
+  const ext = createExternalMarking({ store: examStore, documents, pageImage: (u: string, e: string, r: string, p: number) => bare.pageImage(u, e, r, p), requestExport: async (u: string, e: string) => { const r = await bare.requestExport(u, e); return { fresh: r.fresh }; }, readScript: (u: string, e: string, sid: string) => bare.readScript(u, e, sid) as never, processing: (u: string, e: string) => bare.processing(u, e) } as any);
+  await ext.proposeMarks(U, examId, { registrationNumber: REG, questions: ['Q1', 'Q2', 'Q3', 'Q4'].map((q, i) => ({ questionId: q, answerFound: true, evidenceElementIds: [], evidenceQuotes: [], criterionResults: crit(q, [2, 1, 2, 0][i]), feedback: 'f', lostMarks: '', confidence: 0.9 })) as any });
+  const lines = await bare.pageLines(U, examId, REG, 1); assert.equal(lines.lines.length, ROWS.length, JSON.stringify(lines.lines.length));
+  const qn = Q.flatMap((g, i) => g.map(() => String(i + 1)));
+  await bare.submitPageReading(U, examId, REG, 1, { lines: lines.lines.map((l: any, i: number) => ({ id: l.id, text: `row ${i + 1} of the answer`, question: qn[i] })) });
+  await bare.requestExport(U, examId); const end = Date.now() + 90000; let art: any; while (Date.now() < end) { const e = await examStore.get(examId, U); art = e.artifacts.find((a: any) => a.status === 'ready' && a.resultRevision === e.resultRevision); if (art) break; await new Promise((r) => setTimeout(r, 300)); }
+  assert.ok(art, 'drawn'); const ex = await examStore.get(examId, U); const sid = ex.submissions[0].id; const pl = art.placement[sid]; assert.equal(pl.summaryOnly.length, 0, JSON.stringify(pl)); assert.equal(pl.placed, 4);
+  // the layout itself: where each mark is, against where the writing is
+  const doc = await documents.get(U, ex.submissions[0].documentId); const res = ex.results[sid]; const sum = { total: 5, maxTotal: 8 };
+  const lay = computeLayout(doc!.result, res, sum); const marks = lay.items.filter((i: any) => i.kind === 'mark'); const writing = elementBoxes(doc!.result)[0].elements.map((e: any) => e.box);
+  assert.equal(marks.length, 4); for (const m of marks as any[]) { assert.ok(m.placed, `question ${m.number} is placed`); const b = { x0: m.fx, x1: m.fx + m.w, y0: m.fy - m.h / 2, y1: m.fy + m.h / 2 }; assert.ok(b.x0 >= 0.005 && b.x1 <= 0.995 && b.y0 >= 0.005 && b.y1 <= 0.995, `question ${m.number} is on the page`); for (const w of writing) assert.ok(!(b.x0 < w.x1 && b.x1 > w.x0 && b.y0 < w.y1 && b.y1 > w.y0), `question ${m.number}'s mark does not cover writing`); }
+  for (let i = 0; i < marks.length; i++) for (let j = i + 1; j < marks.length; j++) { const a: any = marks[i], b: any = marks[j]; assert.ok(!(a.fx < b.fx + b.w && a.fx + a.w > b.fx && a.fy - a.h / 2 < b.fy + b.h / 2 && a.fy + a.h / 2 > b.fy - b.h / 2), 'marks do not overlap each other'); }
+  // each mark is near its own answer
+  (marks as any[]).forEach((m, i) => { const g = Q[i].map((y) => y / 1400); const top = Math.min(...g), bottom = Math.max(...g) + 40 / 1400; const d = Math.max(0, top - m.fy, m.fy - bottom) ; assert.ok(d < 0.4, `question ${m.number}'s mark is within ${d.toFixed(3)} of its answer`); });
+  const out = (await fileStore.read(art.candidatePdfs[sid], U)).data; if (process.env.KEEP_PDF_PACKED) await fs.writeFile(process.env.KEEP_PDF_PACKED, out);
+  assert.ok((marks as any[]).some((m) => m.how === 'arrow' || m.how === 'labelled'), JSON.stringify(marks.map((m: any) => [m.number, m.how]))); assert.ok(pl.arrows + pl.labelled >= 1, 'the report says how many marks are joined by arrow or label: ' + JSON.stringify(pl));
+  for (const r of ROWS) assert.equal(await redIn(out, 1, { x0: r.x0 / 1000 + 0.004, y0: r.y / 1400 + 0.004, x1: r.x1 / 1000 - 0.004, y1: (r.y + 30) / 1400 }), 0, 'nothing is drawn over the handwriting');
+  assert.equal((await PDFDocument.load(out)).getPageCount(), 2, 'one scanned page plus the summary'); assert.ok(!(await pdfText(out)).includes('Mark listed here only'), 'nothing was left to the summary page');
+});

@@ -3,6 +3,10 @@ import type { McpTool } from './protocol.js';
 import { SCOPE_EXAMS_MARK } from './examTools.js';
 import { VIEWER_URI } from './paperViewer.js';
 import type { PaperView } from '../paperView.js';
+import { classify, withDeadline } from '../reliability.js';
+
+/** Shorter than the chat's own limit, so the lecturer always gets our answer (with a reason and a safe retry) rather than the chat's generic timeout. */
+const SHOW_DEADLINE_MS = Number(process.env.MCP_SHOW_DEADLINE_MS ?? 25_000);
 
 export interface PaperToolsDeps {
   paperView: PaperView;
@@ -26,8 +30,9 @@ export function paperTools(d: PaperToolsDeps): McpTool[] {
     meta: { ui: { resourceUri: VIEWER_URI }, 'openai/outputTemplate': VIEWER_URI, 'openai/widgetAccessible': true, 'openai/toolInvocation/invoking': 'Opening the marked paper…', 'openai/toolInvocation/invoked': 'Marked paper ready' },
     async run(args, who) {
       const { examId: e, registrationNumber } = args as z.infer<typeof showIn>;
-      const v = await d.paperView.show(who.userId, e, registrationNumber);
-      const line = v.ready ? `Showing the marked paper of ${v.student!.registrationNumber}: ${v.total}/${v.maxTotal} (${v.grade}), ${v.markedPages} page(s). Questions: ${v.questions!.map((q) => `Q${q.number} ${q.marks ?? '-'}/${q.maxMarks}`).join(', ')}. The viewer is on screen; the lecturer can zoom, jump to a question and switch to the original writing there.` : (v.message ?? 'Not ready.');
+      // The lecturer gets an answer within the time the chat allows: a slow start is reported as "still preparing, ask again", never as a generic timeout.
+      const v = await withDeadline(d.paperView.show(who.userId, e, registrationNumber), SHOW_DEADLINE_MS, 'Opening the marked paper').catch((err) => ({ ready: false as const, state: 'timeout' as const, retryable: true, retryAfterSeconds: 10, message: classify(err).message } satisfies import('../paperView.js').PaperViewData));
+      const line = v.ready ? `Showing the marked paper of ${v.student!.registrationNumber}: ${v.total}/${v.maxTotal} (${v.grade}), ${v.markedPages} page(s). Questions: ${v.questions!.map((q) => `Q${q.number} ${q.marks ?? '-'}/${q.maxMarks}`).join(', ')}. ${v.updating ? 'NOTE: a newer drawing is being filed, so this may be the previous one: open it again in a minute. ' : ''}The viewer is on screen; the lecturer can zoom, jump to a question and switch to the original writing there.` : `${v.message ?? 'Not ready.'}${v.retryable ? ' It is safe to ask again; nothing is started twice.' : ''}`;
       return { __mcpWidget: { text: line, structured: v } };
     },
   };
