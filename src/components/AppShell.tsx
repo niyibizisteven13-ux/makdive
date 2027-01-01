@@ -4,6 +4,7 @@ import { authService, type User } from '../auth/authService';
 /** The signed-in layout every Makdive page shares: sidebar on a laptop, tab bar on a phone, light or dark by the device. */
 export const ICONS: Record<string, ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>,
+  archive: <><rect x="3" y="3" width="18" height="5" rx="1" /><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" /></>,
   file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M9 13h6M9 17h6" /></>,
   users: <><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8" /></>,
   book: <><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></>,
@@ -18,6 +19,7 @@ export const NAV: Array<{ k: string; label: string; href: string; icon: keyof ty
   { k: 'dash', label: 'Dashboard', href: '/dashboard', icon: 'grid' },
   { k: 'exams', label: 'Exams', href: '/exams', icon: 'file' },
   { k: 'records', label: 'Records', href: '/records', icon: 'users' },
+  { k: 'archive', label: 'Archive', href: '/archive', icon: 'archive' },
   { k: 'nb', label: 'Notebooks', href: '/notebooks', icon: 'book' },
   { k: 'connect', label: 'Connect', href: '/connect', icon: 'plug' },
 ];

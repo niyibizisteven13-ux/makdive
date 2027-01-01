@@ -136,6 +136,16 @@ examsRouter.post('/', async (req, res) => {
   } catch (err) { fail(req, res, err); }
 });
 
+examsRouter.get('/archived', async (req, res) => {
+  try { res.json({ exams: await examService.listArchived(userIdOf(req)), requestId: rid(req) }); } catch (err) { fail(req, res, err); }
+});
+examsRouter.post('/:examId/archive', async (req, res) => {
+  try { res.json({ ...(await examService.archiveExam(userIdOf(req), req.params.examId)), requestId: rid(req) }); } catch (err) { fail(req, res, err); }
+});
+examsRouter.post('/:examId/restore', async (req, res) => {
+  try { res.json({ ...(await examService.restoreExam(userIdOf(req), req.params.examId)), requestId: rid(req) }); } catch (err) { fail(req, res, err); }
+});
+
 examsRouter.get('/:examId', async (req, res) => {
   try {
     const e = await examRef(req);

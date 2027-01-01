@@ -44,6 +44,9 @@ export interface ExternalDeps {
   setScheme?: (userId: string, examId: string, scheme: unknown) => Promise<{ version: number; status: string; errors: string[]; warnings: string[] }>;
   /** Confirms the latest draft scheme, on the lecturer's clear instruction in the chat. */
   confirmScheme?: (userId: string, examId: string) => Promise<{ version: number; status: string }>;
+  archiveExam?: (userId: string, examId: string) => Promise<Record<string, unknown>>;
+  restoreExam?: (userId: string, examId: string) => Promise<Record<string, unknown>>;
+  listArchived?: (userId: string) => Promise<Array<Record<string, unknown>>>;
   /** Reads a script's handwriting now (or returns the reading it has). Used so marks can be drawn beside the answers. */
   readScript?: (userId: string, examId: string, submissionId: string) => Promise<{ id: string } | null>;
   /** True when a stored file can be read back (used to prove a paper was really saved). */
@@ -88,7 +91,7 @@ export function createExternalMarking(deps: ExternalDeps) {
   const now = deps.now ?? (() => new Date().toISOString());
   const load = async (userId: string, examId: string) => deps.store.get(examId, userId).then((e) => e ?? fail('NOT_FOUND', 'No such examination.'));
   const confirmedScheme = (e: ExamRecord) => [...e.schemes].reverse().find((s) => s.status === 'confirmed' && s.scheme) ?? null;
-  const requireConsent = (e: ExamRecord) => { if (!e.externalAi?.enabled) fail('CONSENT_REQUIRED', 'The lecturer has not switched on marking with Claude or ChatGPT for this examination. Ask them to turn it on in Makdive first.'); };
+  const requireConsent = (e: ExamRecord) => { if (e.archivedAt) fail('ARCHIVED', 'This examination is archived and read-only. Restore it first (makdive_restore_exam) if the lecturer wants to change it.'); if (!e.externalAi?.enabled) fail('CONSENT_REQUIRED', 'The lecturer has not switched on marking with Claude or ChatGPT for this examination. Ask them to turn it on in Makdive first.'); };
   const stepOk = (scheme: MarkingScheme, m: number) => (scheme.allowHalfMarks ? Number.isInteger(m * 2) : Number.isInteger(m));
 
   /** Problems that must be fixed before anyone marks: vague scheme or marks that do not add up. */
@@ -111,7 +114,7 @@ export function createExternalMarking(deps: ExternalDeps) {
   }
 
   async function listExams(userId: string) {
-    const exams = await deps.store.list(userId, 50);
+    const exams = (await deps.store.list(userId, 50)).filter((e) => !e.archivedAt);
     return exams.map((e) => {
       const sv = confirmedScheme(e); const results = Object.values(e.results);
       return { examId: e.id, title: e.title, scripts: e.submissions.length, withMarks: results.length, schemeStatus: sv ? 'confirmed' : e.schemes.length ? 'not confirmed' : 'none', externalAiAllowed: !!e.externalAi?.enabled };
@@ -324,7 +327,7 @@ export function createExternalMarking(deps: ExternalDeps) {
    */
   async function examForUpload(userId: string, examId?: string): Promise<string | { choose: Array<{ examId: string; title: string; course: string | null; scripts: number }>; problem: string }> {
     if (examId) return examId;
-    const all = (await deps.store.list(userId, 50)).filter((e) => e.externalAi?.enabled);
+    const all = (await deps.store.list(userId, 50)).filter((e) => e.externalAi?.enabled && !e.archivedAt);
     if (all.length === 1) return all[0].id;
     if (!all.length) return { choose: [], problem: 'No examination is switched on for marking with Claude or ChatGPT. Ask the lecturer to open Makdive, create the examination, and switch on "Mark with my own AI" for it (Connect page).' };
     return { choose: all.map((e) => ({ examId: e.id, title: e.title, course: e.course ?? null, scripts: e.submissions.length })), problem: 'More than one examination is switched on. Ask the lecturer which one these papers belong to.' };
@@ -394,6 +397,20 @@ export function createExternalMarking(deps: ExternalDeps) {
       note: 'All marks are proposals until the lecturer confirms them in Makdive. Show the lecturer the liveScreen link so they can watch the marking as it happens.',
     };
   }
-  return { setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, createExam, draftScheme, confirmDraftScheme, scriptPage, finishMarking, markingNotes };
+  /** Moves an examination to the archive (reversible). The students' records are kept first; the exam becomes read-only and is kept for years. */
+  async function archive(userId: string, examId: string) {
+    await load(userId, examId);
+    if (!deps.archiveExam) return fail('ARCHIVE_UNAVAILABLE', 'Archiving is not available on this server.');
+    const s = await deps.archiveExam(userId, examId);
+    return { ...s, tell: 'Archived. It no longer shows in the active lists and is read-only. Each student keeps their original and marked paper in Records, and the marks sheet can still be downloaded. The lecturer can restore it from the Archive in Makdive, or you can call makdive_restore_exam.' };
+  }
+  async function restore(userId: string, examId: string) {
+    await load(userId, examId);
+    if (!deps.restoreExam) return fail('ARCHIVE_UNAVAILABLE', 'Archiving is not available on this server.');
+    return { ...(await deps.restoreExam(userId, examId)), tell: 'Restored. The examination is active again.' };
+  }
+  async function archived(userId: string) { return deps.listArchived ? { archived: await deps.listArchived(userId) } : { archived: [] }; }
+
+  return { archive, restore, archived, setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, createExam, draftScheme, confirmDraftScheme, scriptPage, finishMarking, markingNotes };
 }
 export type ExternalMarking = ReturnType<typeof createExternalMarking>;

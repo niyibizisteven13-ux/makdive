@@ -46,6 +46,7 @@ export function createAutoPipeline(deps: PipelineDeps) {
     try {
       await deps.syncRecords(userId, examId).catch((e) => deps.log?.('[pipeline] saving records failed', { errorType: (e as Error)?.name }));
       const exam = await deps.exams.get(examId, userId); if (!exam) return;
+      if (exam.archivedAt) return; // an archived examination is read-only: nothing is marked or rebuilt
       const active = exam.runs.some((r) => !RUN_DONE.includes(r.state));
       const confirmed = exam.schemes.some((s) => s.status === 'confirmed' && s.scheme);
 

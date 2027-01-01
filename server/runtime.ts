@@ -44,7 +44,7 @@ const EXAM_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const examStore = new OwnedRecordStore<ExamRecord>(process.env.EXAMS_DIR ?? './data/exams', EXAM_RETENTION_MS);
 
 export const examService = createExamService({
-  fileStore, queue: fileJobQueue, store: examStore, documents: documentService, forbiddenStrings,
+  beforeArchive: (u, e) => records.syncExam(u, e), fileStore, queue: fileJobQueue, store: examStore, documents: documentService, forbiddenStrings,
   agent: () => ({ ...markingTarget(), supportsVision: userChatAvailable() }),
   visionAvailable: () => visionTarget() !== null,
   disableScanGrading: true,
@@ -82,6 +82,7 @@ export const externalMarking = createExternalMarking({
   pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),
   requestExport: async (u, e) => { const r = await examService.requestExport(u, e); return { fresh: r.fresh }; },
   createExam: async (u, input) => { const e = await examService.createExam(u, input); return { id: e.id, title: e.title, passPercent: e.passPercent }; },
+  archiveExam: (u, e) => examService.archiveExam(u, e), restoreExam: (u, e) => examService.restoreExam(u, e), listArchived: (u) => examService.listArchived(u),
   setScheme: async (u, e, scheme) => { const v = await examService.setSchemeJson(u, e, scheme, { confirm: false }); return { version: v.version, status: v.status, errors: v.errors, warnings: v.warnings }; },
   confirmScheme: async (u, e) => { const v = await examService.confirmScheme(u, e); return { version: v.version, status: v.status }; },
   readScript: async (u, e, sid) => { const d = await examService.readScript(u, e, sid); return d ? { id: d.id } : null; },

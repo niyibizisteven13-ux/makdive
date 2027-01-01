@@ -58,6 +58,8 @@ export interface ExamDeps {
   agent: (userId: string) => ExamAiTarget | Promise<ExamAiTarget>;
   /** Whether handwriting recognition is available (a vision-capable model is configured). */
   visionAvailable: () => boolean;
+  /** Runs just before an examination is archived (saves each student's record into long-term storage). */
+  beforeArchive?: (userId: string, examId: string) => Promise<unknown>;
   forbiddenStrings?: string[];
   maxPages?: number;
   maxCandidates?: number;
@@ -431,7 +433,7 @@ export function createExamService(deps: ExamDeps) {
    * Never reads identity from handwriting on the page.
    */
   async function addSubmissions(userId: string, examId: string, files: UploadFile[], mapping: CandidateMapping[] = [], opts: { pagesPerStudent?: number; onSplit?: (fileName: string, students: number) => void; forMarking?: boolean } = {}) {
-    const exam = await load(userId, examId);
+    const exam = await load(userId, examId); assertActive(exam);
     try { files = await expandArchives(files); } catch (e) { if (e instanceof InputError) throw new ExamInputError('UNREADABLE', e.message); throw e; }
     if (!files.length) throw new ExamInputError('NO_FILES', 'Attach at least one candidate script.');
     // One PDF with the whole class: cut into one script per student (every N pages when the teacher said so,
@@ -521,7 +523,7 @@ export function createExamService(deps: ExamDeps) {
   // ── Marking runs ────────────────────────────────────────────────────────
   async function startMarking(userId: string, examId: string, opts: { submissionIds?: string[]; remarkAll?: boolean; overnight?: boolean } = {}) {
     await deps.beforeAi?.(userId);
-    const exam = await load(userId, examId);
+    const exam = await load(userId, examId); assertActive(exam);
     // The exam's preference applies unless this request says otherwise (marking straight after the scheme is read).
     const overnight = (opts.overnight ?? exam.preferences?.overnight ?? false) && !!deps.overnightQueue;
     if (opts.overnight && !deps.overnightQueue) throw new ExamInputError('OVERNIGHT_UNAVAILABLE', 'Overnight marking is not available right now. Mark now instead.', 503);
@@ -1205,8 +1207,37 @@ export function createExamService(deps: ExamDeps) {
 
 
   // ── Teacher review: layout adjustments and release ──────────────────────
+  const ARCHIVE_RETENTION_MS = Number(process.env.ARCHIVE_RETENTION_DAYS ?? 5 * 365) * 24 * 60 * 60 * 1000;
+  const assertActive = (e: ExamRecord) => { if (e.archivedAt) throw new ExamInputError('ARCHIVED', 'This examination is archived and read-only. Restore it from the Archive to change it.', 409); };
+
+  /**
+   * Puts an examination in the archive: the students' records (original papers, marked copies, marks) are saved first into their long-term
+   * storage, then the exam is hidden from the active lists, made read-only and kept for years instead of thirty days. Restoring undoes it.
+   */
+  async function archiveExam(userId: string, examId: string) {
+    const exam = await load(userId, examId); if (exam.archivedAt) return archiveSummary(exam);
+    if (exam.runs.some((r) => !['completed', 'completed_with_warnings', 'failed', 'cancelled'].includes(r.state))) throw new ExamInputError('MARKING_IN_PROGRESS', 'Marking is still running. Archive it when it finishes.', 409);
+    await deps.beforeArchive?.(userId, examId);
+    const done = await mutate(userId, examId, (e) => { e.archivedAt = now(); e.expiresAt = new Date(Date.now() + ARCHIVE_RETENTION_MS).toISOString(); audit(e, { type: 'archive', actor: userId }); });
+    return archiveSummary(done);
+  }
+  async function restoreExam(userId: string, examId: string) {
+    const exam = await load(userId, examId); if (!exam.archivedAt) return { examId, restored: false };
+    await mutate(userId, examId, (e) => { delete e.archivedAt; e.expiresAt = new Date(Date.now() + RETENTION_MS).toISOString(); audit(e, { type: 'restore', actor: userId }); });
+    return { examId, restored: true };
+  }
+  function archiveSummary(e: ExamRecord) {
+    const { list } = summaries(e); const marked = list.filter((s) => s.complete); const avg = marked.length ? Math.round((marked.reduce((a, s) => a + s.percent, 0) / marked.length) * 10) / 10 : null;
+    return { examId: e.id, title: e.title, course: e.course ?? null, archivedAt: e.archivedAt ?? null, keptUntil: e.archivedAt ? e.expiresAt : null, students: e.submissions.length, marked: marked.length,
+      released: Object.values(e.results).filter((r) => isReleased(r)).length, averagePercent: avg, passRate: marked.length ? Math.round((100 * marked.filter((s) => s.passed).length) / marked.length) : null };
+  }
+  async function listArchived(userId: string) {
+    const exams = (await deps.store.list(userId, 500)).filter((e) => e.archivedAt).sort((a, b) => String(b.archivedAt).localeCompare(String(a.archivedAt)));
+    return exams.map(archiveSummary);
+  }
+
   async function listExams(userId: string) {
-    const exams = await deps.store.list(userId, 50);
+    const exams = (await deps.store.list(userId, 50)).filter((e) => !e.archivedAt);
     return exams.map((e) => {
       const results = Object.values(e.results);
       return {
@@ -1398,7 +1429,7 @@ export function createExamService(deps: ExamDeps) {
    * marks as the teacher's. The release stays valid until marks or layout change.
    */
   async function release(userId: string, examId: string, refs: string[] | 'all') {
-    const exam = await load(userId, examId);
+    const exam = await load(userId, examId); assertActive(exam);
     const subs = refs === 'all' ? exam.submissions.filter((s) => exam.results[s.id]) : refs.map((r) => findSub(exam, r)).filter((s): s is Submission => !!s);
     const released: string[] = [];
     const skipped: Array<{ candidateId: string; reason: string }> = [];
@@ -1491,7 +1522,7 @@ export function createExamService(deps: ExamDeps) {
   }
 
   return {
-    readScript,
+    readScript, archiveExam, restoreExam, listArchived, archiveSummary,
     /** Whether overnight (half-price batch) marking can be chosen. */
     overnightAvailable: () => !!deps.overnightQueue,
     eventsSince, subscribe, cancelRun, setPreferences,

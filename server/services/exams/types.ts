@@ -171,7 +171,7 @@ export interface AuditEvent {
   revision: number;
   at: string;
   actor: string;
-  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release';
+  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore';
   submissionId?: string;
   candidateId?: string;
   questionId?: string;
@@ -252,6 +252,8 @@ export interface ExamRecord extends OwnedRecord {
   course?: string;
   /** What this school calls the identifier on its class lists: "Registration number", "Student number", "National ID"... */
   idLabel?: string;
+  /** Set when the lecturer archived this examination: hidden from the active lists, read-only, kept for years. */
+  archivedAt?: string;
   passPercent: number;
   questionPaper: { fileId: string; name: string; documentId?: string } | null;
   schemes: SchemeVersion[];
