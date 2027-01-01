@@ -99,6 +99,8 @@ export interface Submission {
   sources?: SubmissionSource[];
   /** The merge that made this script (see ExamRecord.merges). */
   mergeId?: string;
+  /** The photo was taken at an angle and was straightened on upload; the photo as sent is kept. */
+  perspective?: { note: string; originalFileId: string };
   /** The course code and test name the paper itself says it is for (read from its header). */
   testName?: { course: string | null; title: string | null };
 }
@@ -325,6 +327,8 @@ export const DEFAULT_PREFERENCES: MarkingPreferences = { credit: 'partial', corr
 
 export interface ExamRecord extends OwnedRecord {
   title: string;
+  /** Emails to the lecturer about this exam (marking finished, marked papers ready). On unless turned off; `sent` stops the same event being emailed twice. */
+  notifications?: { email: boolean; sent: Record<string, string> };
   /** The course this exam belongs to (for example "ECON 201"), shown on student records. */
   course?: string;
   /** What this school calls the identifier on its class lists: "Registration number", "Student number", "National ID"... */

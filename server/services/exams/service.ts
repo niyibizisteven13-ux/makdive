@@ -34,6 +34,7 @@ import { proposeGroups, stagesOf, labelsIn, continuityOk, AI_GROUP_SYSTEM, AI_GR
 import { correctionLines, type CorrectionRecord } from './corrections.js';
 import { accuracyReport, accuracyByCourse } from './accuracy.js';
 import { cleanScan } from './scanClean.js';
+import { correctPerspective } from '../documents/perspective.js';
 import { commonMistakes, consistency } from './patterns.js';
 import { buildStudentReport } from './studentReport.js';
 import { qualityOf } from './quality.js';
@@ -59,6 +60,10 @@ export interface ExamAiTarget {
   supportsVision?: boolean;
 }
 
+export type LecturerEvent =
+  | { type: 'marking_finished'; examId: string; title: string; scripts: number; marked: number; failed: number; needAttention: number; papersReady: boolean }
+  | { type: 'papers_ready'; examId: string; title: string; papers: number };
+
 export interface ExamDeps {
   fileStore: FileStore;
   queue: FileJobQueue;
@@ -81,6 +86,8 @@ export interface ExamDeps {
   visualEvidence?: boolean;
   disableScanGrading?: boolean;
   beforeAi?: (userId: string) => Promise<void>;
+  /** Tells the lecturer something happened (an email). Counts only, never student details. May throw; the service never lets that affect marking. */
+  notify?: (userId: string, event: LecturerEvent) => Promise<void>;
   candidateConcurrency?: number;
   /** Time a marking job works before handing over to a continuation job (stays under the queue deadline). */
   segmentBudgetMs?: number;
@@ -349,8 +356,9 @@ export function createExamService(deps: ExamDeps) {
     const e = await load(userId, examId); const sv = confirmedScheme(e); const draft = latestScheme(e); const results = Object.values(e.results);
     return { examId: e.id, title: e.title, course: e.course ?? null, idLabel: e.idLabel ?? 'Registration number', passPercent: e.passPercent, createdAt: e.createdAt, archived: !!e.archivedAt,
       scheme: sv?.scheme ? { status: 'confirmed', version: sv.version, questions: sv.scheme.questions.length, totalMarks: sv.scheme.totalMarks } : draft ? { status: draft.status, version: draft.version, questions: draft.scheme?.questions.length ?? 0, totalMarks: draft.scheme?.totalMarks ?? null } : null,
+      registrationNumbers: e.submissions.map((s) => s.candidateId).slice(0, 300),
       counts: { scripts: e.submissions.length, marked: results.length, confirmed: results.filter((r) => r.questions.length && r.questions.every((q) => !!q.confirmed || !!q.override)).length, released: results.filter((r) => isReleased(r)).length, merged: (e.merges ?? []).filter((m) => !m.undoneAt).length },
-      settings: { credit: (e.preferences ?? DEFAULT_PREFERENCES).credit, feedback: (e.preferences ?? DEFAULT_PREFERENCES).feedback, redCorrections: (e.preferences ?? DEFAULT_PREFERENCES).corrections, learnFromCorrections: (e.preferences ?? DEFAULT_PREFERENCES).learn !== false, verification: (e.preferences ?? DEFAULT_PREFERENCES).verification ?? 'standard', scanCleanup: e.scanCleanup ?? 'standard', markWithOwnAi: !!e.externalAi?.enabled } };
+      settings: { credit: (e.preferences ?? DEFAULT_PREFERENCES).credit, feedback: (e.preferences ?? DEFAULT_PREFERENCES).feedback, redCorrections: (e.preferences ?? DEFAULT_PREFERENCES).corrections, learnFromCorrections: (e.preferences ?? DEFAULT_PREFERENCES).learn !== false, verification: (e.preferences ?? DEFAULT_PREFERENCES).verification ?? 'standard', scanCleanup: e.scanCleanup ?? 'standard', markWithOwnAi: !!e.externalAi?.enabled, emailNotifications: e.notifications?.email !== false } };
   }
 
   async function updateExam(userId: string, examId: string, patch: { title?: string; course?: string; passPercent?: number; idLabel?: string }) {
@@ -381,7 +389,7 @@ export function createExamService(deps: ExamDeps) {
   async function scriptDetails(userId: string, examId: string, ref: string) {
     const e = await load(userId, examId); const sub = findSub(e, ref); if (!sub) throw new ExamInputError('UNKNOWN_CANDIDATE', `No script "${ref}".`, 404);
     const res = e.results[sub.id]; const p = await processing(userId, examId).then((x) => x.scripts.find((s) => s.submissionId === sub.id)).catch(() => undefined); const merge = (e.merges ?? []).find((m) => m.id === sub.mergeId);
-    return { registrationNumber: sub.candidateId, scriptId: sub.id, pages: sub.pages, state: sub.state, identityFoundBy: sub.identity, madeUpLabel: isPlaceholderSub(sub), fileName: sub.fileName, format: sub.mime, uploadedAt: sub.uploadedAt, storedInMakdive: !sub.fromChat, readByMakdive: !!sub.documentId, markedBy: sub.via === 'ai_app' ? 'the AI app' : 'Makdive', testNamedOnPaper: sub.testName ?? null,
+    return { registrationNumber: sub.candidateId, scriptId: sub.id, pages: sub.pages, state: sub.state, identityFoundBy: sub.identity, madeUpLabel: isPlaceholderSub(sub), straightenedPhoto: sub.perspective?.note ?? null, fileName: sub.fileName, format: sub.mime, uploadedAt: sub.uploadedAt, storedInMakdive: !sub.fromChat, readByMakdive: !!sub.documentId, markedBy: sub.via === 'ai_app' ? 'the AI app' : 'Makdive', testNamedOnPaper: sub.testName ?? null,
       pagesRead: p?.readPages ?? null, pageCheck: p ? { status: p.check.status, issues: p.check.issues.slice(0, 8) } : null,
       mergedFrom: sub.sources?.map((s) => ({ label: s.candidateId, file: s.fileName, pages: s.pages, becamePages: s.mergedPages })) ?? null, mergeId: merge?.id ?? null, mergeExcluded: merge?.excluded ?? [],
       marks: res ? (() => { const s = summaries(e).list.find((x) => x.submissionId === sub.id); return s ? { total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, released: isReleased(res), penMarks: (res.pen ?? []).length } : null; })() : null };
@@ -803,6 +811,9 @@ export function createExamService(deps: ExamDeps) {
         if (exam.submissions.reduce((sum, sub) => sum + sub.pages, 0) + accepted.reduce((sum, sub) => sum + sub.pages, 0) + info.pages > (deps.maxBatchPages ?? Number.MAX_SAFE_INTEGER)) throw new ExamInputError('BATCH_PAGE_LIMIT', 'This batch has too many pages. Start another assessment.', 413);
         if (deps.maxPages && info.pages > deps.maxPages) throw new ExamInputError('TOO_MANY_PAGES', `${f.name} has ${info.pages} pages; the limit is ${deps.maxPages}.`, 413);
         const hash = sha256((typedOriginal ?? f).buffer);
+        // A phone photo taken at an angle is straightened before anything reads it, so reading, marking and the drawn marks all share one flat page. The photo as sent is kept.
+        let straightened: { original: Buffer; note: string } | null = null;
+        if (!typedOriginal && info.mime.startsWith('image/')) { const fx = await correctPerspective(f.buffer).catch(() => null); if (fx?.applied) { straightened = { original: f.buffer, note: fx.reason }; f = { ...f, buffer: fx.image, mime: 'image/jpeg' }; info.mime = 'image/jpeg'; } }
         if (hashes.has(hash)) throw new ExamInputError('DUPLICATE', `${f.name} is identical to the script of ${hashes.get(hash)}.`, 409);
         const m = byFile.get(f.name.toLowerCase());
         let candidateId = explicit.get(typedOriginal ?? f) ?? undefined;
@@ -818,6 +829,7 @@ export function createExamService(deps: ExamDeps) {
           id: randomUUID(), candidateId, candidateName: m?.candidateName?.slice(0, 120), identity, fileId: stored.id, fileName: f.name.slice(0, 200), mime: info.mime,
           sha256: hash, pages: info.pages, uploadedAt: now(), state: 'queued', stateAt: now(), ...(f.boundary ? { boundary: f.boundary } : {}),
           ...(deps.disableScanGrading ? { scanOnly: scans.has(f) } : {}),
+          ...(straightened ? { perspective: { note: straightened.note, originalFileId: (await storeUpload(userId, { ...f, buffer: straightened.original, mime: 'image/jpeg' }, 'image')).id } } : {}),
           ...(typedOriginal ? { typed: true, originalFileId: (await storeUpload(userId, typedOriginal, 'document')).id } : {}),
         };
         taken.add(candidateId.toLowerCase());
@@ -982,6 +994,26 @@ export function createExamService(deps: ExamDeps) {
       if (s) { s.state = state; s.stateAt = now(); if (error) s.error = error; else delete s.error; if (state !== 'marking') delete s.activity; }
       for (const ev of events) emit(e, ev);
     });
+  }
+
+  /** Emails the lecturer once per event. It never blocks or fails marking: a problem is logged and the marks are untouched. */
+  async function announce(userId: string, examId: string, key: string, build: (e: ExamRecord) => LecturerEvent | null) {
+    if (!deps.notify) return;
+    let claimed = false;
+    try {
+      const e0 = await load(userId, examId); if (e0.notifications?.email === false || e0.notifications?.sent?.[key]) return;
+      const ev = build(e0); if (!ev) return;
+      await mutate(userId, examId, (e) => { const n = (e.notifications ??= { email: true, sent: {} }); if (n.sent[key]) return; n.sent[key] = now(); claimed = true; const keys = Object.keys(n.sent); for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete n.sent[k]; });
+      if (!claimed) return;
+      await deps.notify(userId, ev);
+    } catch (err) {
+      if (claimed) await mutate(userId, examId, (e) => { if (e.notifications) delete e.notifications.sent[key]; }).catch(() => undefined);
+      console.warn('[notify] lecturer email not sent:', err instanceof Error ? err.message : err);
+    }
+  }
+  async function setNotifications(userId: string, examId: string, email: boolean) {
+    await load(userId, examId); const u = await mutate(userId, examId, (e) => { const n = (e.notifications ??= { email: true, sent: {} }); n.email = email; });
+    return { email: u.notifications?.email ?? true };
   }
 
   /** Scripts of a run that are finished, for progress counts. */
@@ -1296,6 +1328,7 @@ export function createExamService(deps: ExamDeps) {
       else emit(x, { runId, jobId: job.id, type: 'job_completed', progress: runProgress(x, runId), message: `Marking finished: ${subs.length - failedN} of ${subs.length} scripts marked${review ? `, ${review} with items to review` : ''}${failedN ? `, ${failedN} could not be marked` : ''}.${timing(subs, r)} Marks stay provisional until you confirm them.`, data: { state: r.state, credits: r.credits ?? null, pages: subs.filter((s) => s.state !== 'failed').reduce((a, s) => a + s.pages, 0), seconds: r.startedAt ? Math.round((Date.parse(r.finishedAt!) - Date.parse(r.startedAt)) / 1000) : null, marked: subs.length - failedN, review, failed: failedN, artifactError: artifactError ? artifactError.slice(0, 160) : null } });
     });
     const r = e.runs.find((y) => y.id === runId)!;
+    void announce(userId, examId, `marking_finished:${runId}`, (x) => { const subs = x.submissions.filter((s) => r.submissionIds.includes(s.id)); return { type: 'marking_finished', examId, title: x.title, scripts: subs.length, marked: subs.filter((s) => s.state !== 'failed').length, failed: subs.filter((s) => s.state === 'failed').length, needAttention: subs.filter((s) => s.state === 'completed_with_warnings').length, papersReady: !!set && Object.keys(set.candidatePdfs).length > 0 }; });
     return { examId, runId, state: r.state, artifactError };
   }
 
@@ -1648,6 +1681,7 @@ export function createExamService(deps: ExamDeps) {
   async function runExportJob(job: FileJob<ExportJobPayload>, ctx: JobContext) {
     await ctx.progress('generating annotated papers, report and workbook', 10);
     const set = await generateArtifacts(job.ownerId, job.payload.examId);
+    void announce(job.ownerId, job.payload.examId, 'papers_ready', (x) => ({ type: 'papers_ready', examId: x.id, title: x.title, papers: Object.keys(set.candidatePdfs).length }));
     return { examId: job.payload.examId, artifactId: set.id, resultRevision: set.resultRevision };
   }
 
@@ -2259,7 +2293,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    commonMistakesOf, consistencyOf, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
+    commonMistakesOf, consistencyOf, setNotifications, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }

@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import sharp from 'sharp';
+import { correctPerspective } from '../documents/perspective.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { extractText } from '../ai/files/extract.js';
 import { pdfSafe } from './annotate.js';
@@ -68,7 +69,8 @@ export async function expandArchives(files: UploadFile[]): Promise<UploadFile[]>
 /** Page photos → one PDF (A4-ish, each photo fitted to its own page). */
 export async function imagesToPdf(images: Buffer[]): Promise<Buffer> {
   const doc = await PDFDocument.create();
-  for (const img of images) {
+  for (const raw of images) {
+    const img = (await correctPerspective(raw).catch(() => null))?.image ?? raw;
     const jpg = await sharp(img, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width: 2400, height: 2400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
     const meta = await sharp(jpg).metadata();
     const w = meta.width ?? 1240, h = meta.height ?? 1754;

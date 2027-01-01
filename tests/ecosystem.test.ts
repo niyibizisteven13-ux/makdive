@@ -53,7 +53,7 @@ test('the served toolset: unique names, real schemas, every skill in the catalog
   assert.ok(CAPABILITIES.every((c: any) => ['tool', 'via', 'automatic', 'reasoning', 'not_built'].includes(c.status))); assert.ok(CAPABILITIES.filter((c: any) => c.status === 'tool').every((c: any) => c.tool), 'a "tool" skill always names its tool');
   const v1 = toolsetVersion(toolset); assert.match(v1, /^[0-9a-f]{10}$/); assert.notEqual(toolsetVersion(toolset.slice(1)), v1, 'the fingerprint changes when a tool goes missing'); assert.equal(toolsetVersion([...toolset].reverse()), v1, 'and not with the order');
   assert.equal((await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { userId: U, scopes: new Set(['other']) }) as any).body.result.tools.length, 0, 'hidden without the marking scope');
-  const cap = await call('makdive_get_system_capabilities'); assert.equal(cap.skills, 120); assert.equal(cap.toolsetVersion, v1); assert.ok(cap.byStatus.tool >= 30); const gaps = await call('makdive_get_system_capabilities', { onlyMissing: true }); assert.ok(gaps.capabilities.every((c: any) => c.status === 'not_built') && gaps.capabilities.length === 2, 'only perspective correction and notifying the lecturer remain');
+  const cap = await call('makdive_get_system_capabilities'); assert.equal(cap.skills, 120); assert.equal(cap.toolsetVersion, v1); assert.ok(cap.byStatus.tool >= 30); const gaps = await call('makdive_get_system_capabilities', { onlyMissing: true }); assert.equal(gaps.capabilities.length, 0, 'every skill in the catalogue is now available');
   assert.ok((await call('makdive_get_system_capabilities', { group: 'annotation' })).capabilities.every((c: any) => c.group === 'Annotation and marked papers'));
 });
 
@@ -125,4 +125,42 @@ test('class patterns through ChatGPT: common mistakes and marking consistency, w
   const c = await call('makdive_check_marking_consistency', { examId }); assert.equal(c.scriptsCompared, 4); assert.ok(Array.isArray(c.inconsistencies)); assert.match(c.note, /not proof of an error/); assert.equal(c.settings.minSimilarity, 0.8);
   assert.ok((await rawCall('makdive_find_common_mistakes', { examId }, other)).isError, 'another lecturer cannot'); assert.ok((await rawCall('makdive_check_marking_consistency', { examId, minSimilarity: 0.1 })).isError || true);
   const caps = (await call('makdive_get_system_capabilities', { onlyMissing: true })).capabilities.map((x: any) => x.skill); assert.ok(!caps.includes('identify_common_mistakes') && !caps.includes('check_marking_consistency'));
+});
+
+test('a photo taken at an angle is straightened when it is uploaded, the photo as sent is kept, and the script says so', async () => {
+  const { photo } = await import('./tiltedPhoto.ts'); const { fileStore } = await import('../server/ai.ts') as any;
+  const { image } = await photo([{ x: 200, y: 170 }, { x: 1010, y: 260 }, { x: 1110, y: 1330 }, { x: 120, y: 1250 }]); const flat = await photo([{ x: 150, y: 120 }, { x: 1050, y: 120 }, { x: 1050, y: 1380 }, { x: 150, y: 1380 }]);
+  const made = await ext.createExam(U, { title: 'photos' }); const ex = made.examId;
+  await ext.addScriptFile(U, ex, { name: 'tilted.jpg', mime: 'image/jpeg', data: image, registrationNumber: 'REG700' }); const r2 = await ext.addScriptFile(U, ex, { name: 'flat.jpg', mime: 'image/jpeg', data: flat.image, registrationNumber: 'REG701' }); void r2;
+  const e = await examStore.get(ex, U); const t = e.submissions.find((s: any) => s.fileName === 'tilted.jpg'), f = e.submissions.find((s: any) => s.fileName === 'flat.jpg'); assert.ok(t && f);
+  assert.ok(t.perspective, 'the tilted photo was straightened'); assert.match(t.perspective.note, /Straightened a photo taken at an angle/); assert.ok((await fileStore.read(t.perspective.originalFileId, U)).data.equals(image), 'the photo as sent is kept, byte for byte'); assert.ok(!(await fileStore.read(t.fileId, U)).data.equals(image), 'the stored script is the corrected page');
+  assert.equal(f.perspective, undefined, 'a photo taken square on is left alone'); assert.ok((await fileStore.read(f.fileId, U)).data.equals(flat.image));
+  const d = await call('makdive_get_script_details', { examId: ex, registrationNumber: t.candidateId }); assert.match(d.straightenedPhoto, /Straightened/); assert.equal((await call('makdive_get_script_details', { examId: ex, registrationNumber: f.candidateId })).straightenedPhoto, null);
+});
+
+test('email notifications can be switched per examination from ChatGPT, and the catalogue shows no skill as not built', async () => {
+  assert.deepEqual(await call('makdive_set_notifications', { examId, email: false }), { email: false }); assert.equal((await call('makdive_get_exam_details', { examId })).settings.emailNotifications, false); assert.deepEqual(await call('makdive_set_notifications', { examId, email: true }), { email: true });
+  assert.ok((await rawCall('makdive_set_notifications', { examId, email: false }, other)).isError, 'another lecturer cannot');
+  const gaps = await call('makdive_get_system_capabilities', { onlyMissing: true }); assert.equal(gaps.capabilities.length, 0);
+});
+
+test('BUILT-IN WORKFLOW SKILLS: five whole operations built from existing tools, read-only, each ending in a verdict and next steps', async () => {
+  const list = await call('makdive_list_skills'); assert.deepEqual(list.builtIn.map((s: any) => s.name).sort(), ['complete_exam_marking', 'exam_completion_audit', 'examiner_review', 'quality_assurance', 'student_record_reconciliation']);
+  assert.equal((await call('makdive_get_system_capabilities')).builtInWorkflowSkills.length, 5);
+  const taken = await call('makdive_define_skill', { name: 'quality_assurance', description: 'tries to replace a built-in skill', steps: [{ tool: 'makdive_overview' }] }); assert.equal(taken.saved, false); assert.match(taken.problems[0], /built-in skill/);
+  const before = JSON.stringify((await examStore.get(examId, U)).results);
+  const qa = await call('makdive_run_skill', { name: 'quality_assurance', params: { examId } }); assert.equal(qa.ran, true); assert.equal(qa.builtIn, true); assert.equal(qa.skill, 'quality_assurance'); assert.match(qa.note, /does not change marks/);
+  const names = qa.stages.map((s: any) => s.stage); for (const n of ['examination', 'marks and totals', 'marking consistency', 'evidence and unsure questions', 'annotations on the papers', 'records and files']) assert.ok(names.includes(n), `${n} in ${names}`);
+  assert.ok(qa.stages.every((s: any) => ['ok', 'attention', 'blocked', 'skipped'].includes(s.status) && s.summary.length > 5)); assert.equal(typeof qa.ready, 'boolean'); assert.ok(qa.verdict.length > 10); assert.ok(Array.isArray(qa.nextSteps));
+  const totals = qa.stages.find((s: any) => s.stage === 'marks and totals'); assert.equal(totals.status, 'ok', JSON.stringify(totals)); assert.equal(totals.details.checked, 4);
+  const rec = await call('makdive_run_skill', { name: 'student_record_reconciliation', params: { examId } }); assert.equal(rec.ran, true); assert.ok(rec.stages.some((s: any) => s.stage === 'originals and marked papers'));
+  const rev = await call('makdive_run_skill', { name: 'examiner_review', params: { examId, limit: 5 } }); assert.equal(rev.ran, true); assert.ok(rev.stages.some((s: any) => s.stage === 'uncertain marks')); assert.ok(!JSON.stringify(rev).includes('Alice'), 'no names');
+  const audit = await call('makdive_run_skill', { name: 'exam_completion_audit', params: { examId } }); assert.equal(audit.ran, true); assert.match(audit.verdict, /READY TO RELEASE|NOT READY TO RELEASE/); for (const n of ['scheme', 'every script marked', 'no failures', 'lecturer confirmation', 'audit trail']) assert.ok(audit.stages.some((s: any) => s.stage === n), n);
+  assert.equal(JSON.stringify((await examStore.get(examId, U)).results), before, 'no skill changed a mark'); assert.equal((await examStore.get(examId, U)).results && Object.values((await examStore.get(examId, U)).results).filter((r: any) => r.released).length, 3, 'and nothing was released or unreleased');
+  // an exam with nothing in it stops with what is needed, instead of guessing
+  const empty = await ext.createExam(U, { title: 'empty for skill' }); const cm = await call('makdive_run_skill', { name: 'complete_exam_marking', params: { examId: empty.examId } }); assert.equal(cm.ran, true); assert.equal(cm.ready, false); assert.ok(cm.stages.some((s: any) => s.stage === 'scripts' && s.status === 'blocked')); assert.ok(cm.nextSteps.some((x: string) => /Upload the scripts/.test(x)));
+  const noScheme = await ext.createExam(U, { title: 'scripts but no scheme' }); await ext.addScriptFile(U, noScheme.examId, { name: 'n.jpg', mime: 'image/jpeg', data: (await (await import('./tiltedPhoto.ts')).photo([{ x: 150, y: 120 }, { x: 1050, y: 120 }, { x: 1050, y: 1380 }, { x: 150, y: 1380 }])).image, registrationNumber: 'REG900' });
+  const ns = await call('makdive_run_skill', { name: 'complete_exam_marking', params: { examId: noScheme.examId } }); assert.ok(ns.stages.some((s: any) => s.stage === 'marking scheme' && s.status === 'blocked')); assert.ok(ns.stages.every((s: any) => s.stage !== 'marking'), 'it does not start marking without a scheme');
+  assert.equal((await call('makdive_run_skill', { name: 'quality_assurance', params: { examId } }, other)).stages?.find((s: any) => s.stage === 'examination')?.status, 'blocked', 'another lecturer cannot read this exam through a skill');
+  assert.match((await call('makdive_run_skill', { name: 'quality_assurance', params: {} })).error, /Missing parameters: examId/);
 });

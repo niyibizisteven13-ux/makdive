@@ -4,6 +4,9 @@
  */
 import path from 'node:path';
 import { FileJobQueue } from './services/ai/jobs/fileJobQueue.js';
+import { prisma } from './db.js';
+import { getEmailSender } from './email/EmailSender.js';
+import { lecturerNotice } from './email/lecturerNotice.js';
 import { fileJobQueue, fileStore, markingTarget, readingTarget, userAgentTarget, userChatAvailable } from './ai.js';
 import { OwnedRecordStore } from './services/storage/ownedRecordStore.js';
 import { createDocumentService, type DocumentRecord, type PageReadingRecord } from './services/documents/service.js';
@@ -62,6 +65,7 @@ export const examService = createExamService({
   maxPages: markingLimits.maxPagesPerPaper,
   // No ceiling on scripts per exam unless EXAM_MAX_SCRIPTS is set. The daily allowance per account is separate (see usageLimit.ts).
   maxCandidates: Math.min(markingLimits.maxCandidates, num(process.env.EXAM_MAX_SCRIPTS, Number.MAX_SAFE_INTEGER)),
+  notify: async (userId, ev) => { const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } }); if (!user?.email) return; const n = lecturerNotice(ev, `${publicUrl()}/exams/${ev.examId}`); await getEmailSender().send({ to: user.email, ...n }); },
   beforeAi: async (userId) => { const g = await markingAllowance(userId); if (!g.allowed) throw new JobError('MARKING_LIMIT', g.message ?? 'Daily marking limit reached.'); },
   onUsage: (userId, u) => { if (u.what === 'mark' || u.what === 'remark') void addScriptsMarked(userId).catch(() => undefined); },
   maxBatchPages: markingLimits.maxBatchPages,
@@ -116,6 +120,7 @@ export const ecosystemDeps = {
   integrity: (u: string, e: string) => examService.recordIntegrity(u, e),
   recordCheck: async (u: string, e: string, reg: string) => { try { const r = await records.student(u, reg); const en = r.entries.find((x) => x.examId === e); return en ? { inRecords: true, total: en.total, hasOriginal: en.hasOriginal, hasMarked: en.hasMarked, hasReport: en.hasReport } : { inRecords: false }; } catch { return { inRecords: false }; } },
   scripts: async (u: string, e: string) => { const ex = await examService.load(u, e); const list = examService.summaries(ex).list; return ex.submissions.map((s) => { const x = list.find((y) => y.submissionId === s.id); return { registrationNumber: s.candidateId, total: x ? x.total : null, marked: !!ex.results[s.id] }; }); },
+  notifications: (u: string, e: string, email: boolean) => examService.setNotifications(u, e, email),
   mistakes: (u: string, e: string, limit?: number) => examService.commonMistakesOf(u, e, limit), consistency: (u: string, e: string, o: { minSimilarity?: number; minGapPercent?: number; limit?: number }) => examService.consistencyOf(u, e, o),
   remark: (u: string, e: string, r: string, q: string[] | null, reason: string) => examService.requestRemark(u, e, r, q, reason), cancel: (u: string, e: string) => examService.cancelMarking(u, e),
 };

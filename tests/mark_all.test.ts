@@ -53,7 +53,8 @@ const adapter: ProviderAdapter = { name: 'stand-in', async *stream(req) {
 const target = { adapter, model: 'stand-in', fallbackModel: null };
 const documents = createDocumentService({ fileStore, queue, store: new OwnedRecordStore<DocumentRecord>(path.join(root, 'docs')), pageStore: new OwnedRecordStore<PageReadingRecord>(path.join(root, 'pages')), vision: () => target, agent: () => target });
 const examStore = new OwnedRecordStore<ExamRecord>(path.join(root, 'exams'));
-const exams = createExamService({ fileStore, queue, store: examStore, documents, agent: () => ({ ...target, supportsVision: true }), visionAvailable: () => true, candidateConcurrency: 1, corrections: new OwnedRecordStore<any>(path.join(root, 'corrections')), retryDelayMs: 10, forbiddenStrings: [root] });
+const lecturerEmails: any[] = []; let failEmail = false;
+const exams = createExamService({ notify: async (_u: string, ev: any) => { if (failEmail) throw new Error('mail server down'); lecturerEmails.push(ev); }, fileStore, queue, store: examStore, documents, agent: () => ({ ...target, supportsVision: true }), visionAvailable: () => true, candidateConcurrency: 1, corrections: new OwnedRecordStore<any>(path.join(root, 'corrections')), retryDelayMs: 10, forbiddenStrings: [root] });
 import { createRecords, type StudentRecord } from '../server/services/records/service.js';
 import { currentSummaries } from '../server/services/exams/results.js';
 import { isReleased } from '../server/services/exams/service.js';
@@ -442,4 +443,21 @@ test('THE CHATGPT PATH: page image with metadata, regions with boxes, checked an
   const orig = (await fileStore.read((await examStore.get(examId, U)).submissions[0].fileId, U)).data; assert.equal(await redIn(orig, 1, { x0: 0, y0: 0, x1: 1, y1: 1 }), 0, 'the stored original has no marks on it');
   // why not beside the answer? (nothing is unplaced here, so it says so)
   const ex = await call('makdive_explain_annotations', { examId, registrationNumber: REG }); assert.equal(ex.markedPapersReady, true); assert.deepEqual(ex.scripts[0].onSummaryPageOnly, []); assert.ok(ex.scripts[0].annotationsByAiApp >= 4);
+});
+
+test('NOTIFICATIONS: the lecturer is told once when marking finishes, counts only; turning it off stops it; a mail failure never hurts marking and is retried next time', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = () => ['1) answer one', '2) answer two', '3) answer three', '4) answer four'];
+  const examId = await newExam('notify'); await exams.addSubmissions(U, examId, [{ name: 's.pdf', buffer: await scannerPdf(1, false), mime: 'application/pdf' }], [{ fileName: 's.pdf', candidateId: REG }]);
+  lecturerEmails.length = 0; await exams.markAll(U, examId); await waitReport(examId);
+  const until = async (f: () => boolean) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 50)); };
+  await until(() => lecturerEmails.length > 0); const fin = lecturerEmails.filter((e) => e.type === 'marking_finished'); assert.equal(fin.length, 1, JSON.stringify(lecturerEmails)); assert.equal(fin[0].scripts, 1); assert.equal(fin[0].marked, 1); assert.equal(fin[0].failed, 0); assert.equal(fin[0].papersReady, true); assert.ok(!JSON.stringify(fin[0]).includes(REG), 'no student identity in the notice');
+  const { lecturerNotice } = await import('../server/email/lecturerNotice.js'); const n = lecturerNotice({ ...fin[0], title: 'Econ <b>final</b>', needAttention: 2 }, 'https://x/exams/1'); assert.match(n.subject, /Marking has finished: Econ/); assert.match(n.text, /2 scripts have questions that need your eye/); assert.ok(!n.html.includes('<b>final</b>'), 'the title is escaped'); assert.match(n.html, /href="https:\/\/x\/exams\/1"/);
+  assert.match(lecturerNotice({ type: 'marking_finished', examId: 'e', title: 't', scripts: 3, marked: 0, failed: 3, needAttention: 0, papersReady: false }, 'l').subject, /could not finish/);
+  // the same run is never announced twice, and the switch is honoured
+  await exams.markAll(U, examId); await waitReport(examId); assert.equal(lecturerEmails.filter((e) => e.type === 'marking_finished').length, 1, 'marking again with nothing new does not email again');
+  assert.deepEqual(await exams.setNotifications(U, examId, false), { email: false }); const off = await newExam('notify off'); await exams.setNotifications(U, off, false); await exams.addSubmissions(U, off, [{ name: 's.pdf', buffer: await scannerPdf(2, false), mime: 'application/pdf' }], [{ fileName: 's.pdf', candidateId: 'C9' }]);
+  const before = lecturerEmails.length; await exams.markAll(U, off); await waitReport(off); await new Promise((r) => setTimeout(r, 300)); assert.equal(lecturerEmails.length, before, 'switched off: nothing sent'); assert.equal((await exams.examDetails(U, off)).settings.emailNotifications, false);
+  // a failing mail server does not fail marking, and the event is not lost
+  failEmail = true; const bad = await newExam('notify fail'); await exams.addSubmissions(U, bad, [{ name: 's.pdf', buffer: await scannerPdf(3, false), mime: 'application/pdf' }], [{ fileName: 's.pdf', candidateId: 'C8' }]);
+  await exams.markAll(U, bad); await waitReport(bad); await new Promise((r) => setTimeout(r, 300)); const ex = await exams.load(U, bad); assert.equal(Object.keys(ex.results).length, 1, 'the script is marked'); assert.ok(!ex.notifications || !Object.keys(ex.notifications.sent).some((k) => k.startsWith('marking_finished')), 'the failed notice is released so it can be sent later'); failEmail = false;
 });

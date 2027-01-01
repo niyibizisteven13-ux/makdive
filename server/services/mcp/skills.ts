@@ -34,6 +34,9 @@ WHAT TO USE FOR WHAT
 - Spreadsheet, marks sheet, class PDF, "fill my CAMIS list": makdive_where_to_download (you cannot hand over the file; say where to click in Records).
 - Finish: makdive_archive_exam when the lecturer is done; makdive_restore_exam to reopen.
 
+WORKFLOW SKILLS (use these first for whole jobs)
+- makdive_run_skill with complete_exam_marking (check, mark, verify), quality_assurance (totals, consistency, evidence, annotations, records), student_record_reconciliation (originals, marked papers, reports), examiner_review (the lecturer's review pack) and exam_completion_audit (the gate before release). They only read and report; they never change marks, confirm the scheme or release results. Give the lecturer the verdict and the next steps.
+
 GROWING NEW SKILLS
 - Not sure whether Makdive can do something? Call makdive_get_system_capabilities: it lists every skill and how it is available (a tool, covered by another tool, automatic, your own reasoning, or not built).
 - Need something no single tool does but that a chain of tools can? Save it with makdive_define_skill (steps, parameters) and run it with makdive_run_skill. You cannot write server code, and a skill can only call tools that exist.
