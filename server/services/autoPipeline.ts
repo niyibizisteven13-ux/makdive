@@ -15,6 +15,8 @@ export interface PipelineDeps {
   startMarking: (userId: string, examId: string, opts: { submissionIds: string[] }) => Promise<unknown>;
   requestExport: (userId: string, examId: string) => Promise<unknown>;
   syncRecords: (userId: string, examId: string) => Promise<unknown>;
+  /** Gives every newly uploaded page its place in the page ledger. */
+  buildLedger?: (userId: string, examId: string) => Promise<unknown>;
   /** Reads a script's handwriting (so marks can be drawn beside the answers). Optional: without it nothing is read ahead of time. */
   readScript?: (userId: string, examId: string, submissionId: string) => Promise<unknown>;
   log?: (msg: string, meta?: Record<string, unknown>) => void;
@@ -44,6 +46,7 @@ export function createAutoPipeline(deps: PipelineDeps) {
     if (running.has(k)) { again.add(k); return; }
     running.add(k);
     try {
+      if (deps.buildLedger) await deps.buildLedger(userId, examId).catch((e) => deps.log?.('[pipeline] page ledger failed', { errorType: (e as Error)?.name }));
       await deps.syncRecords(userId, examId).catch((e) => deps.log?.('[pipeline] saving records failed', { errorType: (e as Error)?.name }));
       const exam = await deps.exams.get(examId, userId); if (!exam) return;
       if (exam.archivedAt) return; // an archived examination is read-only: nothing is marked or rebuilt

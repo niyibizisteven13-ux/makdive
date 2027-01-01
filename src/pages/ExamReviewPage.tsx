@@ -223,6 +223,7 @@ export default function ExamReviewPage({ onBack }: { onBack: () => void }) {
                   <FileCheck2 size={20} className="text-[var(--brand)]" />
                   <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{e.title}</span><span className="text-xs text-neutral-400">{e.marked} of {e.candidates} marked · {e.released} released</span></span>
                   {e.needsReview > 0 && <span className="rounded-md bg-orange-500/15 px-2 py-0.5 text-[11px] font-semibold text-orange-300">{e.needsReview} to check</span>}
+                  <button type="button" aria-label={`Processing of ${e.title}`} title="Page by page progress" onClick={(ev) => { ev.preventDefault(); ev.stopPropagation(); window.location.href = `/exams/${e.examId}/processing`; }} className="rounded-full border border-white/10 px-3 py-1 text-[12px] text-neutral-300 hover:bg-white/10">Progress</button>
                   <button type="button" aria-label={`Archive ${e.title}`} title="Move to the Archive" onClick={async (ev) => { ev.preventDefault(); ev.stopPropagation(); const r = await api(`/${e.examId}/archive`, { method: 'POST' }); if (r.ok) setExams((xs) => (xs ?? []).filter((x) => x.examId !== e.examId)); else setError((await r.json().catch(() => null))?.error ?? 'It could not be archived.'); }} className="rounded-full border border-white/10 px-3 py-1 text-[12px] text-neutral-300 hover:bg-white/10">Archive</button>
                   <ChevronRight size={16} className="text-neutral-500" />
                 </a></li>

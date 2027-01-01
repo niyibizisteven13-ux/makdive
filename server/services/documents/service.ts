@@ -7,7 +7,7 @@ import { renderReportHtml, validateHtmlArtifact, type ReportInput, type ReportSe
 import { OwnedRecordStore, type OwnedRecord } from '../storage/ownedRecordStore.js';
 import { answerFromDocument } from './ask.js';
 import { DocumentInputError, loadPages } from './pages.js';
-import { PIPELINE_VERSION, documentText, finalText, processDocument, type DocumentResult } from './pipeline.js';
+import { PIPELINE_VERSION, documentText, finalText, processDocument, type DocumentResult, type ProcessedPage } from './pipeline.js';
 import type { IndependentOcr } from './verify.js';
 
 export interface DocumentCorrection { elementId: string; text: string; by: string; at: string }
@@ -30,7 +30,10 @@ export interface DocumentDeps {
   ocr?: IndependentOcr;
   forbiddenStrings?: string[];
   maxPages?: number;
+  /** Where each page's reading is saved as soon as it is done, so interrupted work resumes instead of starting over. */
+  pageStore?: OwnedRecordStore<PageReadingRecord>;
 }
+export interface PageReadingRecord extends OwnedRecord { page: ProcessedPage }
 
 interface DocumentJobPayload { sourceFileId: string; name: string; languageHint?: string; forceRecognition?: boolean; crossCheck?: boolean; tiling?: 'auto' | 'always' | 'off'; notifyTelegramChatId?: string }
 
@@ -46,6 +49,12 @@ function mapAiError(e: unknown): never {
 }
 
 export function createDocumentService(deps: DocumentDeps) {
+  /** The saved page readings of one account. The record id is derived from the cache key, so a re-run finds and reuses it. */
+  function pageCacheFor(userId: string): NonNullable<Parameters<typeof processDocument>[3]>['pageCache'] | undefined {
+    const store = deps.pageStore; if (!store) return undefined;
+    const idOf = (k: string) => `${k.slice(0, 8)}-${k.slice(8, 12)}-4${k.slice(13, 16)}-8${k.slice(17, 20)}-${k.slice(20, 32)}`;
+    return { get: async (k) => (await store.get(idOf(k), userId))?.page ?? null, put: async (k, page) => { await store.put(idOf(k), userId, { page } as Omit<PageReadingRecord, keyof OwnedRecord>); } };
+  }
   async function buildReport(rec: DocumentRecord): Promise<string> {
     const r = rec.result;
     const sections: ReportSection[] = [];
@@ -107,7 +116,7 @@ export function createDocumentService(deps: DocumentDeps) {
       result = await processDocument(data, p.name, {
         adapter: vision.adapter, model: vision.model, fallbackModel: vision.fallbackModel, ocr: deps.ocr,
         storeCrop: async (png, name) => (await deps.fileStore.put({ userId: job.ownerId, name, mime: 'image/png', kind: 'image', data: png, ttlMs: RETENTION_MS })).id,
-      }, { languageHint: p.languageHint, forceRecognition: p.forceRecognition, crossCheck: p.crossCheck, tiling: p.tiling, maxPages: deps.maxPages, signal: ctx.signal, progress: ctx.progress });
+      }, { languageHint: p.languageHint, forceRecognition: p.forceRecognition, crossCheck: p.crossCheck, tiling: p.tiling, maxPages: deps.maxPages, signal: ctx.signal, progress: ctx.progress, pageCache: pageCacheFor(job.ownerId) });
     } catch (e) {
       mapAiError(e);
     }
@@ -148,7 +157,7 @@ export function createDocumentService(deps: DocumentDeps) {
    * derived from owner + content hash + pipeline version + settings, so an unchanged script is never
    * recognised twice and a retried job overwrites its own record.
    */
-  async function recognizeCached(userId: string, file: { buffer: Buffer; name: string; sourceFileId?: string }, opts: { languageHint?: string; tiling?: 'auto' | 'always' | 'off'; crossCheck?: boolean; secondRead?: 'off' | 'auto' | 'always' }, ctx: { signal?: AbortSignal; progress?: (stage: string, percent: number) => Promise<void> } = {}) {
+  async function recognizeCached(userId: string, file: { buffer: Buffer; name: string; sourceFileId?: string }, opts: { languageHint?: string; tiling?: 'auto' | 'always' | 'off'; crossCheck?: boolean; secondRead?: 'off' | 'auto' | 'always' }, ctx: { signal?: AbortSignal; progress?: (stage: string, percent: number) => Promise<void>; onPage?: (page: ProcessedPage, cached: boolean) => void | Promise<void> } = {}) {
     const sha = createHash('sha256').update(file.buffer).digest('hex');
     const key = createHash('sha256').update(JSON.stringify({ userId, sha, v: PIPELINE_VERSION, opts: { languageHint: opts.languageHint ?? null, tiling: opts.tiling ?? null, crossCheck: opts.crossCheck ?? null, secondRead: opts.secondRead ?? null } })).digest('hex');
     const id = `${key.slice(0, 8)}-${key.slice(8, 12)}-4${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
@@ -161,7 +170,7 @@ export function createDocumentService(deps: DocumentDeps) {
       result = await processDocument(file.buffer, file.name, {
         adapter: vision.adapter, model: vision.model, fallbackModel: vision.fallbackModel, ocr: deps.ocr,
         storeCrop: async (png, name) => (await deps.fileStore.put({ userId, name, mime: 'image/png', kind: 'image', data: png, ttlMs: RETENTION_MS })).id,
-      }, { ...opts, maxPages: deps.maxPages, signal: ctx.signal, progress: ctx.progress });
+      }, { ...opts, maxPages: deps.maxPages, signal: ctx.signal, progress: ctx.progress, pageCache: pageCacheFor(userId), onPage: ctx.onPage });
     } catch (e) {
       mapAiError(e);
     }

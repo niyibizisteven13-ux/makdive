@@ -21,6 +21,7 @@ import { loadPages } from '../documents/pages.js';
 import { buildBundle, safeName, type BundleFile } from './bundle.js';
 import { markCandidate } from './marking.js';
 import { matchAnswers } from './matching.js';
+import { analyzeScript, fingerprintFile, pageFacts, BLANK_INK, type ScriptCheck } from './ledger.js';
 import { buildReportData, renderExamReport, validateExamReport } from './report.js';
 import { classStatistics, currentSummaries, effectiveMarks, openFlags, schemeOf, summarizeCandidate, type CandidateSummary } from './results.js';
 import { changedQuestions, extractScheme, questionKey, validateScheme, type MarkingScheme } from './scheme.js';
@@ -98,7 +99,7 @@ interface RemarkJobPayload { examId: string; submissionId: string; questionIds: 
 interface ExportJobPayload { examId: string; revision: number }
 interface SchemeJobPayload { examId: string; schemeFileIds: Array<{ fileId: string; name: string }>; questionPaper?: { fileId: string; name: string }; autoMark: boolean; actor: string; /** No official scheme: the AI drafts one for the teacher to confirm. */ draft?: boolean }
 
-export interface UploadFile { name: string; buffer: Buffer; mime?: string }
+export interface UploadFile { name: string; buffer: Buffer; mime?: string; /** Set when this file is one student's part of a class PDF. */ boundary?: import('./types.js').ScriptBoundary }
 export interface CandidateMapping { fileName: string; candidateId: string; candidateName?: string }
 
 const CANDIDATE_IN_NAME = /(?:^|[^a-z0-9])((?:cand(?:idate)?|c|s|std|student)[-_ ]?\d{1,6}|[a-z]{1,3}\d{2,6})(?:[^a-z0-9]|$)/i;
@@ -304,10 +305,10 @@ export function createExamService(deps: ExamDeps) {
   }
 
   /** Recognition of a candidate's script, shared by marking and scheme drafting so it is done once. */
-  async function recognizeSubmission(userId: string, sub: Submission, signal?: AbortSignal) {
+  async function recognizeSubmission(userId: string, sub: Submission, signal?: AbortSignal, examId?: string) {
     let original: Buffer;
     try { original = (await deps.fileStore.read(sub.fileId, userId)).data; } catch { throw new JobError('SOURCE_UNAVAILABLE', 'The uploaded script is no longer available.'); }
-    return deps.documents.recognizeCached(userId, { buffer: original, name: sub.fileName.replace(/\.[a-z0-9]+$/i, sub.typed ? '.pdf' : '$&'), sourceFileId: sub.fileId }, { crossCheck: true, ...(sub.typed ? { forceRecognition: true } : {}) }, { signal });
+    return deps.documents.recognizeCached(userId, { buffer: original, name: sub.fileName.replace(/\.[a-z0-9]+$/i, sub.typed ? '.pdf' : '$&'), sourceFileId: sub.fileId }, { crossCheck: true, ...(sub.typed ? { forceRecognition: true } : {}) }, { signal, ...(examId ? { onPage: (p, cached) => notePageRead(userId, examId, sub.id, p, cached) } : {}) });
   }
 
   /**
@@ -325,7 +326,8 @@ export function createExamService(deps: ExamDeps) {
   }
   async function readNow(userId: string, examId: string, sub: Submission) {
     await deps.beforeAi?.(userId);
-    const { record, cached } = await recognizeSubmission(userId, sub);
+    await ensureLedger(userId, examId);
+    const { record, cached } = await recognizeSubmission(userId, sub, undefined, examId);
     if (!cached) await charge(userId, examId, null, { model: record.result.model ?? 'reading', input: record.result.usage.input, output: record.result.usage.output, what: 'read' });
     await mutate(userId, examId, (e) => { const x = e.submissions.find((y) => y.id === sub.id); if (x) x.documentId = record.id; });
     return record;
@@ -459,7 +461,7 @@ export function createExamService(deps: ExamDeps) {
         const pieces = await splitClassPdf(f.buffer, f.name, { pagesPerStudent: perStudent, ai, onUsage: (u) => { used = { input: used.input + u.input, output: used.output + u.output }; } });
         if (splitModel && (used.input || used.output)) await charge(userId, examId, null, { model: splitModel, ...used, what: 'split' });
         opts.onSplit?.(f.name, pieces.length);
-        for (const piece of pieces) expanded.push({ name: piece.name, buffer: piece.buffer, mime: 'application/pdf' });
+        for (const piece of pieces) expanded.push({ name: piece.name, buffer: piece.buffer, mime: 'application/pdf', boundary: { source: perStudent ? 'every_n' : 'ai', sourceFile: f.name.slice(0, 120), startPage: piece.firstPage, pages: piece.pages, writtenName: piece.writtenName } });
       } catch (e) {
         splitErrors.push({ fileName: f.name, code: 'SPLIT_FAILED', reason: `${f.name} has ${pages} pages and could not be split into students${e instanceof Error ? `: ${e.message}` : ''}. Say how many pages each student has, for example "4 pages per student".` });
       }
@@ -501,7 +503,7 @@ export function createExamService(deps: ExamDeps) {
         const stored = await deps.fileStore.put({ userId, name: f.name.replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'script.pdf', mime: info.mime, kind: info.mime === 'application/pdf' ? 'pdf' : 'image', data: f.buffer, ttlMs: RETENTION_MS });
         const sub: Submission = {
           id: randomUUID(), candidateId, candidateName: m?.candidateName?.slice(0, 120), identity, fileId: stored.id, fileName: f.name.slice(0, 200), mime: info.mime,
-          sha256: hash, pages: info.pages, uploadedAt: now(), state: 'queued', stateAt: now(),
+          sha256: hash, pages: info.pages, uploadedAt: now(), state: 'queued', stateAt: now(), ...(f.boundary ? { boundary: f.boundary } : {}),
           ...(deps.disableScanGrading ? { scanOnly: scans.has(f) } : {}),
           ...(typedOriginal ? { typed: true, originalFileId: (await storeUpload(userId, typedOriginal, 'document')).id } : {}),
         };
@@ -518,6 +520,104 @@ export function createExamService(deps: ExamDeps) {
       for (const s of accepted) audit(e, { actor: userId, type: 'submission_added', submissionId: s.id, candidateId: s.candidateId, after: { fileName: s.fileName, identity: s.identity, sha256: s.sha256 } });
     });
     return { accepted, rejected };
+  }
+
+  // ── Page ledger ─────────────────────────────────────────────────────────────
+  /**
+   * Gives every page of every script a fingerprint and a place in the ledger. Done one script at a time and saved after each, so an interrupted
+   * run carries on with the scripts that are still missing and never starts over.
+   */
+  async function ensureLedger(userId: string, examId: string): Promise<{ built: number; failed: number; remaining: number }> {
+    const exam = await load(userId, examId); let built = 0, failed = 0;
+    for (const sub of exam.submissions.filter((s) => !s.ledgered && !s.fromChat && s.fileId)) {
+      try {
+        const data = (await deps.fileStore.read(sub.fileId, userId)).data;
+        const fps = await fingerprintFile(data, sub.mime, sub.pages);
+        if (fps.length !== sub.pages) throw new Error('page count differs');
+        await mutate(userId, examId, (e) => {
+          const s = e.submissions.find((x) => x.id === sub.id); if (!s) return;
+          const keep = (e.pages ?? []).filter((p) => p.submissionId !== sub.id);
+          e.pages = [...keep, ...fps.map((f, i) => ({ submissionId: sub.id, n: i + 1, fp: f.fp, ink: f.ink, blank: f.ink < BLANK_INK, read: false }))];
+          s.ledgered = true;
+          // A script read before the ledger existed: copy what its reading already says.
+          if (s.documentId) s.ledgered = true;
+        });
+        built++;
+      } catch { failed++; }
+    }
+    const after = await load(userId, examId);
+    return { built, failed, remaining: after.submissions.filter((s) => !s.ledgered && !s.fromChat && s.fileId).length };
+  }
+
+  /** One page of a script has just been read (or taken from an earlier reading): record it, at once, so progress is real. */
+  async function notePageRead(userId: string, examId: string, subId: string, page: import('../documents/pipeline.js').ProcessedPage, cached: boolean) {
+    await mutate(userId, examId, (e) => {
+      const p = (e.pages ?? []).find((x) => x.submissionId === subId && x.n === page.page); if (!p) return;
+      Object.assign(p, pageFacts(page), { read: true, readAt: now(), cached });
+    }).catch(() => undefined);
+  }
+
+  /** After a whole script is read and its answers are matched: which questions each page carries, and every page marked as read. */
+  async function noteScriptRead(userId: string, examId: string, subId: string, result: import('../documents/pipeline.js').DocumentResult, match: ReturnType<typeof matchAnswers>) {
+    const byPage = new Map<number, Set<string>>();
+    const numberOf = new Map<string, string>(); const sch = confirmedScheme(await load(userId, examId))?.scheme; for (const q of sch?.questions ?? []) numberOf.set(q.id, q.number);
+    const pageOf = new Map<string, number>(); for (const pg of result.pages) for (const el of pg.elements) pageOf.set(el.id, pg.page);
+    for (const el of match.elements) for (const qid of el.questionIds) { const pg = pageOf.get(el.id); if (pg) { if (!byPage.has(pg)) byPage.set(pg, new Set()); byPage.get(pg)!.add(numberOf.get(qid) ?? qid); } }
+    await mutate(userId, examId, (e) => {
+      for (const pg of result.pages) {
+        const p = (e.pages ?? []).find((x) => x.submissionId === subId && x.n === pg.page); if (!p) continue;
+        Object.assign(p, pageFacts(pg), { read: true, readAt: p.readAt ?? now(), questions: [...(byPage.get(pg.page) ?? [])].slice(0, 12) });
+      }
+    }).catch(() => undefined);
+  }
+
+  /** The real state of the whole examination, from the ledger and the scripts. Nothing here is estimated. */
+  async function processing(userId: string, examId: string) {
+    const exam = await load(userId, examId); const sv = confirmedScheme(exam);
+    const pages = exam.pages ?? []; const bySub = new Map<string, typeof pages>(); const byFp = new Map<string, typeof pages>();
+    for (const p of pages) { (bySub.get(p.submissionId) ?? bySub.set(p.submissionId, []).get(p.submissionId)!).push(p); (byFp.get(p.fp) ?? byFp.set(p.fp, []).get(p.fp)!).push(p); }
+    const peerPages = exam.submissions.filter((s) => !s.fromChat).map((s) => s.pages);
+    const done = (s: Submission) => s.state === 'completed' || s.state === 'completed_with_warnings';
+    const working = (s: Submission) => ['validating', 'recognizing', 'matching_questions', 'marking', 'verifying', 'generating_artifacts'].includes(s.state);
+    const scripts = exam.submissions.map((sub) => {
+      const mine = bySub.get(sub.id) ?? [];
+      const check: ScriptCheck = sub.fromChat ? { status: 'complete', pages: { total: 0, ledgered: 0, read: 0, blank: 0, flagged: 0 }, issues: [], questions: { required: 0, answered: 0, missing: [] } }
+        : analyzeScript({ sub, pages: mine, othersByFp: byFp, peerPages, scheme: sv?.scheme?.questions.map((q) => ({ number: q.number })), result: exam.results[sub.id] ?? null });
+      const res = exam.results[sub.id]; const sum = res && sv?.scheme ? summarizeCandidate(res, sub, sv.scheme, exam.passPercent) : null;
+      const phase = sub.state === 'failed' ? 'failed' : done(sub) ? 'done' : working(sub) ? 'working' : 'waiting';
+      return { submissionId: sub.id, candidateId: sub.candidateId, candidateName: sub.candidateName ?? null, pages: sub.pages, readPages: mine.filter((p) => p.read).length, phase,
+        error: sub.state === 'failed' ? (sub.error?.message ?? 'Processing failed.') : null, boundary: sub.boundary?.source ?? 'file',
+        check: { status: check.status, issues: check.issues.filter((i) => i.severity !== 'info' || check.issues.length <= 6).slice(0, 12), questions: check.questions, pages: check.pages },
+        total: sum ? sum.total : null, maxTotal: sum ? sum.maxTotal : null };
+    });
+    const real = scripts.filter((s) => s.pages > 0);
+    const totalPages = exam.submissions.filter((s) => !s.fromChat).reduce((a, s) => a + s.pages, 0);
+    const pagesRead = pages.filter((p) => p.read).length;
+    const run = [...exam.runs].reverse()[0]; const active = !!run && !['completed', 'completed_with_warnings', 'failed', 'cancelled'].includes(run.state);
+    const pending = scripts.filter((s) => s.check.status === 'pending' && s.phase !== 'done').length;
+    const counts = {
+      students: exam.submissions.length, pages: totalPages, pagesRead, pagesPending: Math.max(0, totalPages - pagesRead), pagesInLedger: pages.length,
+      pagesFlagged: new Set(scripts.flatMap((s) => s.check.issues.filter((i) => i.page && i.severity !== 'info').map((i) => `${s.submissionId}:${i.page}`))).size,
+      scriptsComplete: scripts.filter((s) => s.phase === 'done' && s.check.status === 'complete').length,
+      scriptsNeedReview: scripts.filter((s) => s.phase === 'done' && (s.check.status === 'needs_review' || s.check.status === 'incomplete')).length,
+      scriptsWorking: scripts.filter((s) => s.phase === 'working').length, scriptsWaiting: scripts.filter((s) => s.phase === 'waiting').length, errors: scripts.filter((s) => s.phase === 'failed').length,
+    };
+    const resumable = real.filter((s) => s.phase === 'failed' || s.phase === 'waiting' || (s.phase === 'working' && !active));
+    return { exam: { examId: exam.id, title: exam.title, course: exam.course ?? null, archived: !!exam.archivedAt, schemeConfirmed: !!sv?.scheme },
+      counts, ledgerPending: exam.submissions.filter((s) => !s.ledgered && !s.fromChat && s.fileId).length, scriptsPendingCheck: pending,
+      run: run ? { active, state: run.state, startedAt: run.createdAt, done: runProgress(exam, run.id).done, total: runProgress(exam, run.id).total } : null,
+      canResume: !active && !exam.archivedAt && !!sv?.scheme && resumable.length > 0, resumeCount: resumable.length, scripts };
+  }
+
+  /** Carries on where processing stopped: scripts that failed, never started or were cut off. Finished scripts and pages already read are left alone. */
+  async function resumeProcessing(userId: string, examId: string) {
+    await ensureLedger(userId, examId);
+    const exam = await load(userId, examId);
+    if (exam.runs.some((r) => !['completed', 'completed_with_warnings', 'failed', 'cancelled'].includes(r.state))) throw new ExamInputError('RUN_IN_PROGRESS', 'Processing is already running. It keeps going if you close this page.', 409);
+    const ids = exam.submissions.filter((s) => !s.fromChat && s.via !== 'ai_app' && !(s.state === 'completed' || s.state === 'completed_with_warnings')).map((s) => s.id);
+    if (!ids.length) throw new ExamInputError('NOTHING_TO_RESUME', 'Every script is already processed.', 409);
+    await startMarking(userId, examId, { submissionIds: ids });
+    return { resumed: ids.length };
   }
 
   // ── Marking runs ────────────────────────────────────────────────────────
@@ -622,7 +722,8 @@ export function createExamService(deps: ExamDeps) {
     await setState(userId, examId, runId, sub.id, 'validating');
     await setState(userId, examId, runId, sub.id, 'recognizing', undefined, { ...ref, type: 'page_processing_started', message: `Reading ${sub.candidateId}'s script (${sub.pages} page${sub.pages === 1 ? '' : 's'}).`, data: { pages: sub.pages } });
     const agent = await deps.agent(userId);
-    const { record, cached, key } = await recognizeSubmission(userId, sub, signal);
+    await ensureLedger(userId, examId); // every page has its place in the ledger before the first one is read
+    const { record, cached, key } = await recognizeSubmission(userId, sub, signal, examId);
     // Reading the handwriting is AI work too: charged with this script's marking, as one action (a reading reused
     // from earlier is free).
     const readUsage = cached ? [] : [{ model: record.result.model ?? agent.model, input: record.result.usage.input, output: record.result.usage.output }];
@@ -659,6 +760,7 @@ export function createExamService(deps: ExamDeps) {
 
     await setState(userId, examId, runId, sub.id, 'matching_questions');
     const match = matchAnswers(record.result, record.corrections, scheme);
+    await noteScriptRead(userId, examId, sub.id, record.result, match);
     const found = scheme.questions.filter((q) => (match.questions[q.id]?.elementIds.length ?? 0) > 0);
     const missing = scheme.questions.filter((q) => !found.includes(q)).map((q) => q.number);
 
@@ -1522,7 +1624,7 @@ export function createExamService(deps: ExamDeps) {
   }
 
   return {
-    readScript, archiveExam, restoreExam, listArchived, archiveSummary,
+    processing, resumeProcessing, ensureLedger, readScript, archiveExam, restoreExam, listArchived, archiveSummary,
     /** Whether overnight (half-price batch) marking can be chosen. */
     overnightAvailable: () => !!deps.overnightQueue,
     eventsSince, subscribe, cancelRun, setPreferences,

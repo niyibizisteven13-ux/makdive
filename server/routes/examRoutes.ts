@@ -139,6 +139,14 @@ examsRouter.post('/', async (req, res) => {
 examsRouter.get('/archived', async (req, res) => {
   try { res.json({ exams: await examService.listArchived(userIdOf(req)), requestId: rid(req) }); } catch (err) { fail(req, res, err); }
 });
+/** The real state of every page and script of one examination, for the progress screen. */
+examsRouter.get('/:examId/processing', async (req, res) => {
+  try { res.set('Cache-Control', 'private, no-store').json({ ...(await examService.processing(userIdOf(req), req.params.examId)), requestId: rid(req) }); } catch (err) { fail(req, res, err); }
+});
+/** Carries on where processing stopped: failed, never-started and cut-off scripts. Finished work is not repeated. */
+examsRouter.post('/:examId/resume', async (req, res) => {
+  try { res.status(202).json({ ...(await examService.resumeProcessing(userIdOf(req), req.params.examId)), requestId: rid(req) }); } catch (err) { fail(req, res, err); }
+});
 examsRouter.post('/:examId/archive', async (req, res) => {
   try { res.json({ ...(await examService.archiveExam(userIdOf(req), req.params.examId)), requestId: rid(req) }); } catch (err) { fail(req, res, err); }
 });

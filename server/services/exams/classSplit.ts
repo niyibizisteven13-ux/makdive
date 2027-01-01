@@ -2,7 +2,7 @@ import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
 import type { ProviderAdapter } from '../ai/providers/types.js';
 import { generateStructured } from '../ai/llm/structuredJson.js';
-import { loadPages } from '../documents/pages.js';
+import { renderPdfPages } from '../ai/files/pdfPages.js';
 import { visionCalls } from '../../utils/concurrency.js';
 
 /**
@@ -16,6 +16,7 @@ export interface ClassPiece { name: string; buffer: Buffer; pages: number; first
 
 const MAX_CLASS_PAGES = 2000;
 const PER_CALL = 8;
+const PREVIEW_CHUNK = 40;
 
 const START_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['pages'],
@@ -35,12 +36,12 @@ For each page, decide whether it is the FIRST page of a student's script: a name
 name: the student's name or number written on a starting page, exactly as written, or null if none can be read.`;
 
 /** Page numbers (1-based) where a new student's script starts; page 1 always does. */
-export async function detectStarts(adapter: ProviderAdapter, model: string, images: Buffer[], signal?: AbortSignal, onUsage?: (u: { input: number; output: number }) => void): Promise<Map<number, string | null>> {
-  const starts = new Map<number, string | null>([[1, null]]);
+export async function detectStarts(adapter: ProviderAdapter, model: string, images: Buffer[], signal?: AbortSignal, onUsage?: (u: { input: number; output: number }) => void, firstPageNo = 1): Promise<Map<number, string | null>> {
+  const starts = new Map<number, string | null>(firstPageNo === 1 ? [[1, null]] : []);
   for (let i = 0; i < images.length; i += PER_CALL) {
     const batch = images.slice(i, i + PER_CALL);
     const urls = await Promise.all(batch.map(async (img) => `data:image/jpeg;base64,${(await sharp(img).resize({ width: 700, height: 1000, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer()).toString('base64')}`));
-    const first = i + 1;
+    const first = firstPageNo + i;
     const res = await visionCalls.run(() => generateStructured<{ pages: Array<{ page: number; startsNewStudent: boolean; name: string | null }> }>(adapter, {
       model, system: SYSTEM, schema: START_SCHEMA, images: urls, maxTokens: 2000, signal,
       prompt: `These are pages ${first} to ${first + batch.length - 1} of the file, in order (image 1 is page ${first}). Answer for every page.`,
@@ -83,8 +84,14 @@ export async function splitClassPdf(pdf: Buffer, fileName: string, opts: { pages
     return cutPdf(pdf, Array.from({ length: Math.ceil(total / n) }, (_, i) => i * n + 1), base);
   }
   if (!opts.ai) throw new Error('Say how many pages each student has (for example "4 pages per student") so the file can be split.');
-  const { pages } = await loadPages(pdf, fileName, { maxPages: MAX_CLASS_PAGES, pdfScale: 1 });
-  const starts = await detectStarts(opts.ai.adapter, opts.ai.model, pages.map((p) => p.image), opts.signal, opts.onUsage);
+  // The previews are made a few dozen pages at a time, never all at once: a 2,000 page file must not sit in memory as pictures.
+  const starts = new Map<number, string | null>();
+  for (let from = 1; from <= total; from += PREVIEW_CHUNK) {
+    const r = await renderPdfPages(pdf, { pages: Array.from({ length: Math.min(PREVIEW_CHUNK, total - from + 1) }, (_, i) => from + i), maxPages: PREVIEW_CHUNK, maxSide: 900 });
+    if (r.pages.length !== Math.min(PREVIEW_CHUNK, total - from + 1)) throw new Error(`pages ${from} to ${from + PREVIEW_CHUNK - 1} could not all be rendered`);
+    for (const [k, v] of await detectStarts(opts.ai.adapter, opts.ai.model, r.pages, opts.signal, opts.onUsage, from)) starts.set(k, v);
+  }
+  if (!starts.has(1)) starts.set(1, null);
   return cutPdf(pdf, [...starts.keys()], base, starts);
 }
 

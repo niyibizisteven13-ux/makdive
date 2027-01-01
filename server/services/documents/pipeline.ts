@@ -86,6 +86,13 @@ export interface PipelineOptions {
   cleanup?: boolean;
   signal?: AbortSignal;
   progress?: (stage: string, percent: number) => Promise<void>;
+  /**
+   * Saves each page's reading the moment it finishes, so a run that is interrupted part-way does not pay to read those pages again.
+   * A hit needs the same page picture, the same model and the same settings.
+   */
+  pageCache?: { get: (key: string) => Promise<ProcessedPage | null>; put: (key: string, page: ProcessedPage) => Promise<void> };
+  /** Called once per page when its reading is ready (`cached` = it came from an earlier run). */
+  onPage?: (page: ProcessedPage, cached: boolean) => void | Promise<void>;
 }
 
 /** Long side sent to the vision model for the full-page pass; dense pages are also read in tiles. */
@@ -128,12 +135,21 @@ export async function processDocument(data: Buffer, filename: string, deps: Pipe
     if (sp.textLayer.length >= 200 && !opts.forceRecognition) {
       limitations.add('Pages with a PDF text layer were read from that layer, not recognised; handwritten notes added on top of typed pages are not captured unless recognition is forced.');
       done++;
-      return {
+      const typed: ProcessedPage = {
         page: sp.page, source: 'pdf_text_layer', width: pre.width, height: pre.height, deskewDegrees: 0, transforms: ['Used the PDF text layer.'],
         quality: pre.quality, elements: textLayerElements(sp.textLayer), readingOrder: [], languages: [], notes: [], needsReview: false,
       };
+      await opts.onPage?.(typed, false);
+      return typed;
     }
 
+    // A page read before (same picture, model and settings) is taken from the saved reading: no second bill, no second wait.
+    let pageKey = '';
+    if (opts.pageCache) {
+      pageKey = createHash('sha256').update(JSON.stringify({ img: createHash('sha256').update(sp.image).digest('hex'), page: sp.page, v: PIPELINE_VERSION, model: deps.model, lang: opts.languageHint ?? null, tiling: tilingMode, second: secondReadMode, cleanup: opts.cleanup !== false, force: !!opts.forceRecognition, cross: opts.crossCheck !== false, thr: threshold })).digest('hex');
+      const hit = await opts.pageCache.get(pageKey).catch(() => null);
+      if (hit && hit.page === sp.page) { cropSources.set(sp.page, pre.processed); usedModel = true; done++; await opts.onPage?.(hit, true); return hit; }
+    }
     await step(sp.page, 'recognising', 10);
     const modelImage = await sharp(pre.processed).resize({ width: MODEL_MAX_SIDE, height: MODEL_MAX_SIDE, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
     const full = vision(() => recognizePage(deps.adapter, modelImage, 'image/jpeg', sp.page, { model: deps.model, fallbackModel: deps.fallbackModel, languageHint: opts.languageHint, signal: opts.signal }));
@@ -209,11 +225,14 @@ export async function processDocument(data: Buffer, filename: string, deps: Pipe
     const quality = pre.quality;
     cropSources.set(sp.page, pre.processed);
     done++;
-    return {
+    const out: ProcessedPage = {
       page: sp.page, source: 'recognition', width: pre.width, height: pre.height, deskewDegrees: pre.deskewDegrees, transforms: pre.transforms, quality,
       elements: v.elements.map((e) => ({ ...e, id: `p${sp.page}-${e.id}` })), readingOrder: v.readingOrder.map((id) => `p${sp.page}-${id}`),
       languages: r.page.languages, notes: [...r.page.notes, ...v.pageFlags, ...quality.warnings], needsReview: false, ...(tiling ? { tiling } : {}), ...(secondRead ? { secondRead } : {}),
     };
+    if (opts.pageCache && pageKey) await opts.pageCache.put(pageKey, out).catch(() => undefined);
+    await opts.onPage?.(out, false);
+    return out;
   });
   pages.push(...processed);
 

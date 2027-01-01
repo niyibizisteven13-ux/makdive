@@ -65,6 +65,37 @@ export interface Submission {
   /** Added from an AI app's chat: that app does the marking, so Makdive's own marker leaves it alone. */
   via?: 'ai_app';
   originalFileId?: string;
+  /** Where this script came from when a class PDF was cut into students. */
+  boundary?: ScriptBoundary;
+  /** True once every page of this script has a fingerprint in the page ledger. */
+  ledgered?: boolean;
+}
+
+/** How a script's first page was decided. 'ai' means Makdive looked at the page images and chose, so the lecturer is asked to check. */
+export interface ScriptBoundary { source: 'file' | 'every_n' | 'ai'; sourceFile: string; startPage: number; pages: number; writtenName?: string | null }
+
+/** One page of one script, as Makdive has actually seen it. Nothing here is estimated: a page is `read` only once its reading finished. */
+export interface PageEntry {
+  submissionId: string;
+  /** 1-based position inside the script. */
+  n: number;
+  /** 64-bit difference hash of the page picture (16 hex digits): equal or near-equal hashes mean the same page scanned twice. */
+  fp: string;
+  /** Share of the page that is ink (0 to 1). */
+  ink: number;
+  blank: boolean;
+  read: boolean;
+  readAt?: string;
+  /** Its reading came from an earlier run and was not paid for again. */
+  cached?: boolean;
+  /** The page number printed on the paper, when one was read. */
+  printedNo?: number | null;
+  printedOf?: number | null;
+  /** Question numbers whose answers start or continue on this page. */
+  questions?: string[];
+  warnings?: string[];
+  elements?: number;
+  unclear?: number;
 }
 
 export interface CriterionResult {
@@ -252,6 +283,8 @@ export interface ExamRecord extends OwnedRecord {
   course?: string;
   /** What this school calls the identifier on its class lists: "Registration number", "Student number", "National ID"... */
   idLabel?: string;
+  /** The page ledger: every page of every script. Built after upload, filled in as pages are read. */
+  pages?: PageEntry[];
   /** Set when the lecturer archived this examination: hidden from the active lists, read-only, kept for years. */
   archivedAt?: string;
   passPercent: number;

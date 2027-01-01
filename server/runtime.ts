@@ -6,7 +6,7 @@ import path from 'node:path';
 import { FileJobQueue } from './services/ai/jobs/fileJobQueue.js';
 import { fileJobQueue, fileStore, markingTarget, readingTarget, userAgentTarget, userChatAvailable } from './ai.js';
 import { OwnedRecordStore } from './services/storage/ownedRecordStore.js';
-import { createDocumentService, type DocumentRecord } from './services/documents/service.js';
+import { createDocumentService, type DocumentRecord, type PageReadingRecord } from './services/documents/service.js';
 import { tesseractOcr } from './services/documents/ocr.js';
 import { createExamService } from './services/exams/service.js';
 import type { ExamRecord } from './services/exams/types.js';
@@ -34,6 +34,8 @@ const visionTarget = () => (userChatAvailable() ? readingTarget() : null);
 export const documentStore = new OwnedRecordStore<DocumentRecord>(process.env.DOCUMENTS_DIR ?? './data/documents');
 export const documentService = createDocumentService({
   fileStore, queue: fileJobQueue, store: documentStore, forbiddenStrings,
+  // Each page's reading is saved as it finishes, so an interrupted script resumes instead of being read again. Kept thirty days.
+  pageStore: new OwnedRecordStore<PageReadingRecord>(process.env.DOC_PAGES_DIR ?? './data/document-pages', 30 * 24 * 60 * 60 * 1000),
   vision: async () => visionTarget(),
   agent: (userId) => userAgentTarget(userId, ''),
   ocr: process.env.DOC_OCR_CROSSCHECK === 'false' ? undefined : tesseractOcr,
@@ -86,6 +88,7 @@ export const externalMarking = createExternalMarking({
   pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),
   requestExport: async (u, e) => { const r = await examService.requestExport(u, e); return { fresh: r.fresh }; },
   createExam: async (u, input) => { const e = await examService.createExam(u, input); return { id: e.id, title: e.title, passPercent: e.passPercent }; },
+  processing: (u, e) => examService.processing(u, e), resumeProcessing: (u, e) => examService.resumeProcessing(u, e),
   archiveExam: (u, e) => examService.archiveExam(u, e), restoreExam: (u, e) => examService.restoreExam(u, e), listArchived: (u) => examService.listArchived(u),
   setScheme: async (u, e, scheme) => { const v = await examService.setSchemeJson(u, e, scheme, { confirm: false }); return { version: v.version, status: v.status, errors: v.errors, warnings: v.warnings }; },
   confirmScheme: async (u, e) => { const v = await examService.confirmScheme(u, e); return { version: v.version, status: v.status }; },
@@ -109,7 +112,7 @@ export async function startRuntime(): Promise<void> {
     const pipeline = createAutoPipeline({
       exams: examStore, autoMark: !/^(off|false|0)$/i.test(process.env.AUTO_MARK ?? ''),
       startMarking: (u, e, o) => examService.startMarking(u, e, o), requestExport: (u, e) => examService.requestExport(u, e),
-      syncRecords: (u, e) => records.syncExam(u, e), readScript: (u, e, sid) => examService.readScript(u, e, sid), log: (m, meta) => logger.info(m, meta),
+      syncRecords: (u, e) => records.syncExam(u, e), buildLedger: (u, e) => examService.ensureLedger(u, e), readScript: (u, e, sid) => examService.readScript(u, e, sid), log: (m, meta) => logger.info(m, meta),
     });
     examStore.onWrite = (rec) => pipeline.schedule(rec.ownerId, rec.id);
   }

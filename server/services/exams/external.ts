@@ -44,6 +44,8 @@ export interface ExternalDeps {
   setScheme?: (userId: string, examId: string, scheme: unknown) => Promise<{ version: number; status: string; errors: string[]; warnings: string[] }>;
   /** Confirms the latest draft scheme, on the lecturer's clear instruction in the chat. */
   confirmScheme?: (userId: string, examId: string) => Promise<{ version: number; status: string }>;
+  processing?: (userId: string, examId: string) => Promise<any>;
+  resumeProcessing?: (userId: string, examId: string) => Promise<{ resumed: number }>;
   archiveExam?: (userId: string, examId: string) => Promise<Record<string, unknown>>;
   restoreExam?: (userId: string, examId: string) => Promise<Record<string, unknown>>;
   listArchived?: (userId: string) => Promise<Array<Record<string, unknown>>>;
@@ -409,8 +411,23 @@ export function createExternalMarking(deps: ExternalDeps) {
     if (!deps.restoreExam) return fail('ARCHIVE_UNAVAILABLE', 'Archiving is not available on this server.');
     return { ...(await deps.restoreExam(userId, examId)), tell: 'Restored. The examination is active again.' };
   }
+  /** The real progress of an examination: pages read, scripts done, scripts to check. Registration numbers only, never names. */
+  async function processingStatus(userId: string, examId: string) {
+    await load(userId, examId);
+    if (!deps.processing) return fail('PROCESSING_UNAVAILABLE', 'Progress is not available on this server.');
+    const p = await deps.processing(userId, examId);
+    const attention = (p.scripts as any[]).filter((s) => s.check.status === 'needs_review' || s.check.status === 'incomplete' || s.phase === 'failed').slice(0, 25)
+      .map((s) => ({ registrationNumber: s.candidateId, state: s.phase, check: s.check.status, problems: s.phase === 'failed' ? [s.error] : s.check.issues.filter((i: any) => i.severity !== 'info').slice(0, 5).map((i: any) => i.detail) }));
+    return { title: p.exam.title, counts: p.counts, running: !!p.run?.active, canResume: p.canResume, scriptsToResume: p.resumeCount, needYourAttention: attention,
+      tell: p.run?.active ? 'Processing is running on Makdive. It keeps going without this chat. Check again later; do not start it again.' : p.canResume ? 'Some scripts stopped before they finished. Call makdive_resume_processing to carry on: finished pages are not read again.' : p.counts.scriptsNeedReview ? 'Processing is finished. Tell the lecturer which scripts need a look (needYourAttention).' : 'Everything is processed and nothing needs attention.' };
+  }
+  async function resumeAll(userId: string, examId: string) {
+    await load(userId, examId);
+    if (!deps.resumeProcessing) return fail('PROCESSING_UNAVAILABLE', 'Resuming is not available on this server.');
+    return { ...(await deps.resumeProcessing(userId, examId)), tell: 'Started. Makdive carries on with the unfinished scripts on its own; pages already read are not read again.' };
+  }
   async function archived(userId: string) { return deps.listArchived ? { archived: await deps.listArchived(userId) } : { archived: [] }; }
 
-  return { archive, restore, archived, setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, createExam, draftScheme, confirmDraftScheme, scriptPage, finishMarking, markingNotes };
+  return { processingStatus, resumeAll, archive, restore, archived, setConsent, listExams, brief, nextScripts, proposeMarks, progress, schemeProblems, createUploadLink, addScriptFile, examForUpload, createExam, draftScheme, confirmDraftScheme, scriptPage, finishMarking, markingNotes };
 }
 export type ExternalMarking = ReturnType<typeof createExternalMarking>;
