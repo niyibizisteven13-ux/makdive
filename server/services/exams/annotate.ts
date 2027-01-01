@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { cleanScan } from './scanClean.js';
 import fontkit from '@pdf-lib/fontkit';
 import { PEN_FONT_TTF_BASE64 } from './penFont.js';
 import { LineCapStyle, PDFArray, PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
@@ -75,14 +76,19 @@ function stripActiveContent(page: PDFPage) {
   page.node.delete(PDFName.of('AA'));
 }
 
+/** Every photographed page is set at this width (an A4 sheet), whatever the phone's resolution, so the marks look the same size on every paper. */
+const PAGE_WIDTH_PT = 595;
+
 async function imagesToPdf(images: Buffer[]): Promise<PDFDocument> {
   const doc = await PDFDocument.create();
   for (const img of images) {
-    const png = await sharp(img, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).jpeg({ quality: 88 }).toBuffer();
-    const meta = await sharp(png).metadata();
-    const emb = await doc.embedJpg(png);
-    const scale = 72 / 150;
-    const w = (meta.width ?? 1000) * scale, h = (meta.height ?? 1400) * scale;
+    // The marked copy is made from a cleaned version of the photo (even light, clear contrast, standard size). The stored original is never changed.
+    // Shape is kept exactly, so the marks line up. If cleaning ever fails, the plain photo is used: a page is never lost.
+    let jpg: Buffer; let width = 1000, height = 1400;
+    try { const c = await cleanScan(img); jpg = c.jpeg; width = c.width; height = c.height; }
+    catch { jpg = await sharp(img, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).jpeg({ quality: 88 }).toBuffer(); const m = await sharp(jpg).metadata(); width = m.width ?? 1000; height = m.height ?? 1400; }
+    const emb = await doc.embedJpg(jpg);
+    const w = PAGE_WIDTH_PT, h = (PAGE_WIDTH_PT * height) / width;
     doc.addPage([w, h]).drawImage(emb, { x: 0, y: 0, width: w, height: h });
   }
   return doc;

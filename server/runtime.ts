@@ -25,6 +25,8 @@ import logger from './utils/logger.js';
 import { createAutoPipeline } from './services/autoPipeline.js';
 import { createAccount, type AccountRecord } from './services/account.js';
 import { createShares, type ShareRecord } from './services/shares.js';
+import { createPaperView } from './services/paperView.js';
+import { currentSummaries } from './services/exams/results.js';
 
 const num = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : d);
 const dir = (env: string | undefined, fallback: string) => path.resolve(env ?? fallback);
@@ -83,6 +85,15 @@ export const records = createRecords({
 export const shareStore = new OwnedRecordStore<ShareRecord>(process.env.SHARES_DIR ?? './data/shares', 400 * 24 * 60 * 60 * 1000);
 export const shares = createShares({ store: shareStore, records, exams: examStore, secret: getFileUrlSecret(), baseUrl: () => publicUrl(),
   profile: async (u) => { const p = await account.profileOf(u); return { name: [p.title, p.displayName].filter(Boolean).join(' ') || null, institution: p.institution || null }; } });
+
+/** The marked paper shown inside the AI chat: signed picture addresses, question-to-page map, and the lecturer's own mark changes. */
+export const paperView = createPaperView({ records, exams: examStore, secret: getFileUrlSecret(), baseUrl: () => publicUrl() });
+export const paperAdjust = async (u: string, examId: string, reg: string, question: string, marks: number, reason: string) => {
+  const r = await examService.overrideMark(u, examId, { submission: reg, question }, { marks, reason });
+  const sub = examService.findSub(r.exam, reg); const s = currentSummaries(r.exam).summaries.find((x) => x.submissionId === sub?.id);
+  return { question: r.question, before: r.before, after: r.after, total: s?.total ?? null, maxTotal: s?.maxTotal ?? null, note: r.rubricConflict ?? null };
+};
+export const paperRebuild = async (u: string, examId: string) => { await examService.requestExport(u, examId); };
 
 /** Notebooks: a person's sources, passages and cited notes (kept five years after the last change). */
 export const notebookStore = new OwnedRecordStore<NotebookRecord>(process.env.NOTEBOOKS_DIR ?? './data/notebooks', 5 * 365 * 24 * 60 * 60 * 1000);

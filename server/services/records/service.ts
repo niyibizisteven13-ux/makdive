@@ -73,6 +73,9 @@ export function recordId(userId: string, reg: string): string {
 /** Helvetica can only draw Latin-1: anything else would stop the PDF, so it is shown as a question mark. */
 const latin = (s: string) => String(s ?? '').replace(/[^\x20-\x7E\u00A0-\u00FF]/g, '?');
 
+/** The picture sizes offered: small phone, phone at high density or tablet, laptop, and zoomed in. */
+export const PAGE_WIDTHS = [640, 1100, 1800, 2600];
+
 export function createRecords(deps: RecordsDeps) {
   const queues = new Map<string, Promise<unknown>>();
   /** One save at a time per account, so two approvals at once cannot overwrite each other's records. */
@@ -179,7 +182,7 @@ export function createRecords(deps: RecordsDeps) {
   async function student(userId: string, reg: string) {
     const r = await getRecord(userId, reg);
     if (!r) throw new RecordsError('NOT_FOUND', 'No record for this registration number.', 404);
-    const entries = r.entries.map(({ files, ...e }) => ({ ...e, hasOriginal: !!files.originalId, hasMarked: !!files.markedId, originalMime: files.originalMime ?? null }));
+    const entries = r.entries.map(({ files, ...e }) => ({ ...e, hasOriginal: !!files.originalId, hasMarked: !!files.markedId, markedStamp: files.markedStamp ?? null, originalMime: files.originalMime ?? null }));
     const avg = entries.length ? Math.round((entries.reduce((a, e) => a + e.percent, 0) / entries.length) * 10) / 10 : null;
     return { registrationNumber: r.registrationNumber, name: r.name ?? null, average: avg, entries };
   }
@@ -214,18 +217,25 @@ export function createRecords(deps: RecordsDeps) {
 
   /** The stored paper as page pictures, so any phone or laptop can show it (embedded PDFs often do not show on phones). */
   const pageCache = new Map<string, Buffer>();
-  async function pageImage(userId: string, reg: string, entryId: string, which: 'original' | 'marked', page: number) {
+  /**
+   * `width` picks a size that suits the screen (a phone is sent a small picture, a zoomed laptop a large one) and `enhance` cleans a scan up for
+   * reading: paper is brought to white, faint pencil is lifted and edges are sharpened. The student's own writing and the lecturer's marks are
+   * never redrawn, only made clearer.
+   */
+  async function pageImage(userId: string, reg: string, entryId: string, which: 'original' | 'marked', page: number, opts: { width?: number; enhance?: boolean } = {}) {
     const f = await paper(userId, reg, entryId, which);
-    const key = `${userId}:${reg}:${entryId}:${which}:${page}:${f.data.length}`;
+    const width = PAGE_WIDTHS.includes(opts.width ?? 0) ? opts.width! : 1800; const enhance = !!opts.enhance;
+    const key = `${userId}:${reg}:${entryId}:${which}:${page}:${f.data.length}:${width}:${enhance ? 'e' : 'p'}`;
     const hit = pageCache.get(key); if (hit) return { data: hit, count: undefined as number | undefined };
     let jpg: Buffer; let count = 1;
     if (f.mime === 'application/pdf') {
-      const r = await renderPdfPages(f.data, { pages: [page], maxPages: 1, maxSide: 1800 });
+      const r = await renderPdfPages(f.data, { pages: [page], maxPages: 1, maxSide: width, scale: width > 1800 ? 3 : 2 });
       count = r.total; if (!r.pages[0]) throw new RecordsError('NOT_FOUND', `Page ${page} does not exist.`, 404); jpg = r.pages[0];
     } else {
       if (page !== 1) throw new RecordsError('NOT_FOUND', `Page ${page} does not exist.`, 404);
-      jpg = await sharp(f.data, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width: 1800, height: 1800, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+      jpg = await sharp(f.data, { limitInputPixels: 80_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width, height: width, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
     }
+    if (enhance) jpg = await sharp(jpg).normalise({ lower: 1, upper: 99 }).sharpen({ sigma: width <= 800 ? 0.5 : 0.8, m1: 0.6, m2: 1.5 }).jpeg({ quality: width <= 800 ? 80 : 86, mozjpeg: true }).toBuffer();
     pageCache.set(key, jpg); if (pageCache.size > 40) pageCache.delete(pageCache.keys().next().value!);
     return { data: jpg, count };
   }

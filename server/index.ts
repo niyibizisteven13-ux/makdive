@@ -14,7 +14,7 @@ import logger from './utils/logger.js';
 import { contentSecurityPolicy } from './utils/csp.js';
 import { cookieParser } from './utils/cookies.js';
 import { fileJobQueue } from './ai.js';
-import { startRuntime, externalMarking, notebooks } from './runtime.js';
+import { startRuntime, externalMarking, notebooks, paperView, paperAdjust, paperRebuild } from './runtime.js';
 import { shutdownOcr } from './services/documents/ocr.js';
 import { generalLimiter } from '../production/rateLimiter.js';
 import { requireAuth } from '../production/auth.js';
@@ -24,6 +24,9 @@ import { notebooksRouter } from './routes/notebookRoutes.js';
 import { recordsRouter } from './routes/recordRoutes.js';
 import { accountRouter, requireUnlock } from './routes/accountRoutes.js';
 import { publicShareRouter, sharesRouter } from './routes/shareRoutes.js';
+import { paperRouter } from './routes/paperRoutes.js';
+import { paperTools } from './services/mcp/paperTools.js';
+import { paperViewerResource } from './services/mcp/paperViewer.js';
 import { createMcpPublicRouter, createMcpAccountRouter, mcpConnectorEnabled } from './routes/mcpRoutes.js';
 import { memoryStore } from './services/mcp/oauth.js';
 import { prismaMcpStore } from './services/mcp/prismaStore.js';
@@ -93,6 +96,7 @@ app.use(createMakdiveSiteRouter());
 app.use('/api/exams', requireAuth, examsRouter);
 app.use('/api/notebooks', requireAuth, notebooksRouter);
 app.use('/api/share', publicShareRouter);
+app.use('/api/paper', paperRouter);
 app.use('/api/shares', requireAuth, sharesRouter);
 app.use('/s', (_req, res, next) => { res.set({ 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'private, no-store' }); next(); });
 app.use('/api/account', requireAuth, accountRouter);
@@ -103,7 +107,7 @@ if (mcpConnectorEnabled()) {
   const store = process.env.DATABASE_URL ? prismaMcpStore : memoryStore();
   const issuer = (process.env.MCP_PUBLIC_URL || process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
   const extra = (process.env.MCP_OAUTH_EXTRA_REDIRECTS || '').split(',').map((x) => x.trim()).filter(Boolean);
-  app.use(createMcpPublicRouter({ store, tools: [...examTools(externalMarking), ...notebookTools(notebooks, { uploadLink: (u, n) => { try { return `${issuer}/n/${signUploadLink(u, n, getFileUrlSecret(), Date.now(), undefined, 'notebook')}`; } catch { return null; } }, pageUrl: (n) => `${issuer}/notebooks/${n}` })], prompts: [...examPrompts, ...notebookPrompts], issuer, appUrl: issuer, extraRedirects: extra }));
+  app.use(createMcpPublicRouter({ store, tools: [...examTools(externalMarking), ...paperTools({ paperView, adjust: paperAdjust, rebuild: paperRebuild }), ...notebookTools(notebooks, { uploadLink: (u, n) => { try { return `${issuer}/n/${signUploadLink(u, n, getFileUrlSecret(), Date.now(), undefined, 'notebook')}`; } catch { return null; } }, pageUrl: (n) => `${issuer}/notebooks/${n}` })], prompts: [...examPrompts, ...notebookPrompts], resources: [paperViewerResource(() => (process.env.APP_BASE_URL || issuer).replace(/\/$/, ''))], issuer, appUrl: issuer, extraRedirects: extra }));
   app.use('/api/mcp-oauth', requireAuth, createMcpAccountRouter({ store, issuer, extraRedirects: extra }));
 }
 
