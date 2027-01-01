@@ -12,11 +12,19 @@ const RecordsPage = lazyPage(() => import('./pages/RecordsPage'));
 const ArchivePage = lazyPage(() => import('./pages/ArchivePage'));
 const AccountPage = lazyPage(() => import('./pages/AccountPage'));
 const ProcessingPage = lazyPage(() => import('./pages/ProcessingPage'));
+const SharePage = lazyPage(() => import('./pages/SharePage'));
+const SharesPage = lazyPage(() => import('./pages/SharesPage'));
 
 type Status = 'loading' | 'anonymous' | 'authenticated';
 
+/** A student's link is public: no sign-in, and none of the lecturer's app is loaded or asked for. */
+export default function Root() {
+  if (/^\/s\/[^/]+\/?$/.test(window.location.pathname)) return <Suspense fallback={<div aria-busy="true" style={{ position: 'fixed', inset: 0, background: '#f5f5f7' }} />}><SharePage /></Suspense>;
+  return <App />;
+}
+
 /** Makdive's web app: sign in, then the dashboard, exams, notebooks and the connector. */
-export default function App() {
+function App() {
   const [user, setUser] = useState<User | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   useEffect(() => { let live = true; void authService.me().then((u) => { if (!live) return; setUser(u); setStatus(u ? 'authenticated' : 'anonymous'); }); return () => { live = false; }; }, []);
@@ -36,6 +44,7 @@ export default function App() {
   else if (/^\/records(\/|$)/.test(path)) page = <RecordsPage user={user} />;
   else if (/^\/archive\/?$/.test(path)) page = <ArchivePage user={user} />;
   else if (/^\/account\/?$/.test(path)) page = <AccountPage user={user} />;
+  else if (/^\/shares\/?$/.test(path)) page = <SharesPage user={user} />;
   else if (/^\/exams\/[^/]+\/processing\/?$/.test(path)) page = <ProcessingPage user={user} />;
   else if (/^\/exams(\/|$)/.test(path)) page = <ExamReviewPage onBack={() => { window.location.href = '/dashboard'; }} />;
   else if (/^\/notebooks(\/|$)/.test(path)) page = <NotebooksPage onBack={() => { window.location.href = '/dashboard'; }} />;

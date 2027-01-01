@@ -261,6 +261,14 @@ export function createRecords(deps: RecordsDeps) {
     return [...by.values()].sort((a, b) => b.date.localeCompare(a.date));
   }
 
+  /** Every student's entry for one exam (their record's name and number with the entry). Used for sharing results, where the owner is known. */
+  async function forExam(userId: string, examId: string) {
+    const all = await deps.store.list(userId, 5000); const out: Array<{ registrationNumber: string; name: string | null; entry: RecordEntry }> = [];
+    for (const r of all) { const entry = r.entries.find((x) => x.examId === examId); if (entry) out.push({ registrationNumber: r.registrationNumber, name: r.name ?? null, entry }); }
+    return out;
+  }
+  async function idLabelOf(userId: string, examId: string) { return (await forExam(userId, examId))[0]?.entry.idLabel ?? null; }
+
   // ── Marks sheets ───────────────────────────────────────────────────────────
   async function sheetData(userId: string, examId: string): Promise<{ rows: SheetRow[]; meta: SheetMeta }> {
     const all = await deps.store.list(userId, 5000); let first: RecordEntry | null = null; const rows: SheetRow[] = [];
@@ -351,6 +359,6 @@ export function createRecords(deps: RecordsDeps) {
     return Buffer.from(await doc.save());
   }
 
-  return { syncExam, search, student, recent, setName, paper, pageImage, pageCountOf, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf, marksSheet, fillSheet };
+  return { syncExam, search, student, recent, setName, paper, pageImage, pageCountOf, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf, marksSheet, fillSheet, forExam, idLabelOf };
 }
 export type Records = ReturnType<typeof createRecords>;

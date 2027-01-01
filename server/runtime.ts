@@ -24,6 +24,7 @@ import { isPrimary } from './utils/cluster.js';
 import logger from './utils/logger.js';
 import { createAutoPipeline } from './services/autoPipeline.js';
 import { createAccount, type AccountRecord } from './services/account.js';
+import { createShares, type ShareRecord } from './services/shares.js';
 
 const num = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : d);
 const dir = (env: string | undefined, fallback: string) => path.resolve(env ?? fallback);
@@ -77,6 +78,11 @@ export const records = createRecords({
   store: recordStore, files: recordFiles, exams: examStore, retentionMs: RECORDS_RETENTION_MS, profile: async (u) => { const p = await account.profileOf(u); return { name: [p.title, p.displayName].filter(Boolean).join(' ') || null, institution: p.institution || null }; }, isReleased, summaries: (e) => examService.summaries(e),
   readExamFile: async (userId, id) => { const f = await fileStore.read(id, userId); return { data: f.data, mime: f.meta.mime, name: f.meta.name }; },
 });
+
+/** Links lecturers make for students. Kept a year after the last change; each link also has its own expiry. */
+export const shareStore = new OwnedRecordStore<ShareRecord>(process.env.SHARES_DIR ?? './data/shares', 400 * 24 * 60 * 60 * 1000);
+export const shares = createShares({ store: shareStore, records, exams: examStore, secret: getFileUrlSecret(), baseUrl: () => publicUrl(),
+  profile: async (u) => { const p = await account.profileOf(u); return { name: [p.title, p.displayName].filter(Boolean).join(' ') || null, institution: p.institution || null }; } });
 
 /** Notebooks: a person's sources, passages and cited notes (kept five years after the last change). */
 export const notebookStore = new OwnedRecordStore<NotebookRecord>(process.env.NOTEBOOKS_DIR ?? './data/notebooks', 5 * 365 * 24 * 60 * 60 * 1000);

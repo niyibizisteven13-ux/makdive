@@ -104,6 +104,15 @@ export class OwnedRecordStore<T extends OwnedRecord> {
     }
   }
 
+  /**
+   * Reads a record without knowing its owner. Only for records reached through a secret that is itself the id (a share link's token).
+   * Everything else must use get(), which keeps records private to their owner.
+   */
+  async getUnscoped(id: string): Promise<T | null> {
+    if (!ID_RE.test(id)) return null;
+    try { const rec = JSON.parse(await fs.readFile(this.file(id), 'utf8')) as T; return Date.parse(rec.expiresAt) >= Date.now() ? rec : null; } catch { return null; }
+  }
+
   async update(id: string, ownerId: string, patch: (rec: T) => T | void): Promise<T | null> {
     if (!ID_RE.test(id)) return null;
     return this.locked(id, async () => {

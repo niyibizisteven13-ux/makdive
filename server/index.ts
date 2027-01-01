@@ -23,6 +23,7 @@ import { examsRouter, createUploadLinkRouter } from './routes/examRoutes.js';
 import { notebooksRouter } from './routes/notebookRoutes.js';
 import { recordsRouter } from './routes/recordRoutes.js';
 import { accountRouter, requireUnlock } from './routes/accountRoutes.js';
+import { publicShareRouter, sharesRouter } from './routes/shareRoutes.js';
 import { createMcpPublicRouter, createMcpAccountRouter, mcpConnectorEnabled } from './routes/mcpRoutes.js';
 import { memoryStore } from './services/mcp/oauth.js';
 import { prismaMcpStore } from './services/mcp/prismaStore.js';
@@ -91,6 +92,9 @@ app.use(createUploadLinkRouter());
 app.use(createMakdiveSiteRouter());
 app.use('/api/exams', requireAuth, examsRouter);
 app.use('/api/notebooks', requireAuth, notebooksRouter);
+app.use('/api/share', publicShareRouter);
+app.use('/api/shares', requireAuth, sharesRouter);
+app.use('/s', (_req, res, next) => { res.set({ 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'private, no-store' }); next(); });
 app.use('/api/account', requireAuth, accountRouter);
 app.use('/api/records', requireAuth, requireUnlock, recordsRouter);
 
