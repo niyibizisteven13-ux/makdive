@@ -1,7 +1,7 @@
 import type { BroadcastSender } from '../../shared/makdiveBroadcast.js';
 import * as nodemailer from 'nodemailer';
 import { renderMakdiveCode, renderMakdiveEmail } from './MakdiveEmailLayout.js';
-import { hasResendConfiguration, sendResendEmail, usesResend } from './ResendEmailSender.js';
+import { defaultSenderDomain, hasResendConfiguration, sendResendEmail, usesResend } from './ResendEmailSender.js';
 
 export interface SendEmailOptions {
   to: string;
@@ -39,7 +39,7 @@ export class SmtpEmailSender implements EmailSender {
   }
 
   async send(options: SendEmailOptions): Promise<void> {
-    const from = process.env.EMAIL_FROM || 'Makdive <login@makdive.ai>';
+    const from = process.env.EMAIL_FROM || `Makdive <login@${defaultSenderDomain()}>`;
     await this.transporter.sendMail({
       from,
       to: options.to,

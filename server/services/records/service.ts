@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { renderPdfPages } from '../ai/files/pdfPages.js';
 import { createHash } from 'node:crypto';
+import { marksCsv, marksWorkbook, fillClassList, type SheetRow, type SheetMeta } from './sheets.js';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import type { OwnedRecord, OwnedRecordStore } from '../storage/ownedRecordStore.js';
 import type { FileStore } from '../ai/files/FileStore.js';
@@ -15,6 +16,8 @@ import type { CandidateSummary } from '../exams/results.js';
 export interface RecordQuestion { number: string; marks: number | null; maxMarks: number }
 export interface RecordEntry {
   entryId: string; examId: string; submissionId: string; examTitle: string; course: string | null; examDate: string;
+  /** What the lecturer's school calls the identifier (registration number, student number...). */
+  idLabel?: string;
   /** When the paper reached Makdive. */
   uploadedAt: string;
   /** When the lecturer released the marks ('' until then). */
@@ -45,6 +48,8 @@ export interface RecordsDeps {
   summaries: (e: ExamRecord) => { list: CandidateSummary[] };
   isReleased: (r: CandidateResult | undefined) => boolean;
   retentionMs: number;
+  /** The lecturer's profile, for sheet headings. Optional. */
+  profile?: (userId: string) => Promise<{ name?: string | null; institution?: string | null } | null>;
 }
 
 export class RecordsError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }
@@ -141,7 +146,7 @@ export function createRecords(deps: RecordsDeps) {
         const approved = !!res && res.questions.length > 0 && res.questions.every((q) => !!q.confirmed || !!q.override);
         const published = deps.isReleased(res);
         const entry: RecordEntry = {
-          entryId: key, examId: exam.id, submissionId: sub.id, examTitle: exam.title, course: exam.course ?? null,
+          entryId: key, examId: exam.id, submissionId: sub.id, examTitle: exam.title, course: exam.course ?? null, idLabel: exam.idLabel ?? 'Registration number',
           examDate: exam.createdAt, uploadedAt: prev?.uploadedAt ?? sub.uploadedAt ?? new Date().toISOString(), releasedAt: published ? res!.released!.at : '',
           status: marked ? 'marked' : 'received', approval: approved || published ? 'approved' : 'pending', published,
           total: s?.total ?? 0, maxTotal: s?.maxTotal ?? total, percent: s ? Math.round(s.percent * 10) / 10 : 0,
@@ -256,6 +261,29 @@ export function createRecords(deps: RecordsDeps) {
     return [...by.values()].sort((a, b) => b.date.localeCompare(a.date));
   }
 
+  // ── Marks sheets ───────────────────────────────────────────────────────────
+  async function sheetData(userId: string, examId: string): Promise<{ rows: SheetRow[]; meta: SheetMeta }> {
+    const all = await deps.store.list(userId, 5000); let first: RecordEntry | null = null; const rows: SheetRow[] = [];
+    for (const r of all) { const e = r.entries.find((x) => x.examId === examId); if (!e) continue; first ??= e;
+      const marked = e.status === 'marked';
+      rows.push({ id: r.registrationNumber, name: r.name ?? null, marks: marked ? e.total : null, maxMarks: e.maxTotal, percent: marked ? e.percent : null, grade: marked ? e.grade : '', passed: marked ? e.passed : null,
+        status: e.published ? 'Released' : !marked ? 'Not marked yet' : e.approval === 'approved' ? 'Approved' : 'Provisional' }); }
+    if (!first) throw new RecordsError('NOT_FOUND', 'No papers for this exam yet.', 404);
+    rows.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+    const prof = await deps.profile?.(userId).catch(() => null);
+    return { rows, meta: { examTitle: first.examTitle, course: first.course, idLabel: first.idLabel ?? 'Registration number', date: first.examDate, lecturer: prof?.name ?? null, institution: prof?.institution ?? null } };
+  }
+  async function marksSheet(userId: string, examId: string, format: 'xlsx' | 'csv', names: boolean) {
+    const { rows, meta } = await sheetData(userId, examId); const stem = `${meta.examTitle}-marks`.replace(/[^\w.\- ]+/g, '_').slice(0, 80);
+    if (format === 'csv') return { data: Buffer.from(marksCsv(rows, meta, { names }), 'utf8'), mime: 'text/csv; charset=utf-8', filename: `${stem}.csv` };
+    return { data: await marksWorkbook(rows, meta, { names }), mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filename: `${stem}.xlsx` };
+  }
+  async function fillSheet(userId: string, examId: string, file: Buffer, filename: string, marksHeader?: string) {
+    const { rows } = await sheetData(userId, examId);
+    try { return await fillClassList(file, filename, rows, { marksHeader }); }
+    catch (e) { const code = (e as { code?: string }).code; if (code) throw new RecordsError(code, (e as Error).message, 422); throw new RecordsError('UNREADABLE_SHEET', 'That file could not be read. Upload an Excel (.xlsx) or CSV class list.', 422); }
+  }
+
   // ── PDFs ────────────────────────────────────────────────────────────────
   async function fonts(doc: PDFDocument) { return { f: await doc.embedFont(StandardFonts.Helvetica), b: await doc.embedFont(StandardFonts.HelveticaBold) }; }
   const text = (p: PDFPage, s: string, x: number, y: number, size: number, font: PDFFont, color = rgb(0.1, 0.1, 0.12)) => p.drawText(latin(s), { x, y, size, font, color });
@@ -323,6 +351,6 @@ export function createRecords(deps: RecordsDeps) {
     return Buffer.from(await doc.save());
   }
 
-  return { syncExam, search, student, recent, setName, paper, pageImage, pageCountOf, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf };
+  return { syncExam, search, student, recent, setName, paper, pageImage, pageCountOf, deleteStudent, deleteEntry, examsWithRecords, studentPdf, classPdf, marksSheet, fillSheet };
 }
 export type Records = ReturnType<typeof createRecords>;

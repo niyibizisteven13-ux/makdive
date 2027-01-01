@@ -39,7 +39,7 @@ export interface ExternalDeps {
   reviewUrl?: (examId: string) => string;
   /** Adds script files to an exam (the exam service's own intake: names, registration numbers, pages). */
   /** Creates an examination (the exam service's own creation). */
-  createExam?: (userId: string, input: { title: string; course?: string; passPercent?: number }) => Promise<{ id: string; title: string; passPercent: number }>;
+  createExam?: (userId: string, input: { title: string; course?: string; passPercent?: number; idLabel?: string }) => Promise<{ id: string; title: string; passPercent: number }>;
   /** Saves a marking scheme as a draft (never confirmed): the lecturer confirms it in Makdive. */
   setScheme?: (userId: string, examId: string, scheme: unknown) => Promise<{ version: number; status: string; errors: string[]; warnings: string[] }>;
   /** Confirms the latest draft scheme, on the lecturer's clear instruction in the chat. */
@@ -275,7 +275,7 @@ export function createExternalMarking(deps: ExternalDeps) {
    * A new, empty examination made from a chat. AI marking is switched on for it, because the lecturer is asking the AI to mark it and it
    * holds no student data yet. Existing exams keep the lecturer's own switch.
    */
-  async function createExam(userId: string, input: { title: string; course?: string; passPercent?: number }) {
+  async function createExam(userId: string, input: { title: string; course?: string; passPercent?: number; idLabel?: string }) {
     if (!deps.createExam) return fail('CREATE_UNAVAILABLE', 'Examinations cannot be created from a chat on this server.');
     const made = await deps.createExam(userId, input);
     await deps.store.update(made.id, userId, (e) => { e.externalAi = { enabled: true, at: now(), by: userId }; e.audit.push({ revision: e.resultRevision, at: now(), actor: userId, type: 'confirm', reason: 'Examination created from a chat; marking with Claude or ChatGPT switched on for it.' } as any); });

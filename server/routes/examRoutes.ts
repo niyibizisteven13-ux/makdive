@@ -130,7 +130,7 @@ examsRouter.get('/limits', (_req, res) => res.json(markingLimits));
 
 examsRouter.post('/', async (req, res) => {
   try {
-    const body = z.object({ title: z.string().trim().min(1).max(200).optional(), course: z.string().trim().max(100).optional(), passPercent: z.number().min(0).max(100).optional() }).strict().parse(req.body ?? {});
+    const body = z.object({ title: z.string().trim().min(1).max(200).optional(), course: z.string().trim().max(100).optional(), passPercent: z.number().min(0).max(100).optional(), idLabel: z.string().trim().max(40).optional() }).strict().parse(req.body ?? {});
     const exam = await examService.createExam(userIdOf(req), body);
     res.status(201).json({ examId: exam.id, title: exam.title, passPercent: exam.passPercent, requestId: rid(req) });
   } catch (err) { fail(req, res, err); }

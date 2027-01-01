@@ -1,5 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
+import multer from 'multer';
 import { records } from '../runtime.js';
 import { RecordsError } from '../services/records/service.js';
 import logger from '../utils/logger.js';
@@ -46,6 +47,20 @@ recordsRouter.get('/students/:reg/entries/:entryId/:which(original|marked)/pages
 recordsRouter.get('/students/:reg/results.pdf', run(async (req, res) => { send(res, { data: await records.studentPdf(userIdOf(req), reg(req)), mime: 'application/pdf', filename: `${reg(req)}-results.pdf` }, req.query.download === '1'); }));
 
 recordsRouter.get('/recent', run(async (req, res) => { res.set('Cache-Control', 'private, no-store'); res.json({ papers: await records.recent(userIdOf(req), parseInt(String(req.query.limit ?? '8'), 10) || 8) }); }));
+recordsRouter.get('/exams/:examId/marks.:ext(xlsx|csv)', run(async (req, res) => {
+  const f = await records.marksSheet(userIdOf(req), String(req.params.examId).slice(0, 80), req.params.ext as 'xlsx' | 'csv', String(req.query.names ?? '1') !== '0');
+  send(res, { data: f.data, mime: f.mime, filename: f.filename }, true);
+}));
+const sheetUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+/** "Fill my class list": the lecturer's own list comes back with the marks filled in. */
+recordsRouter.post('/exams/:examId/fill', sheetUpload.single('sheet'), run(async (req, res) => {
+  if (!req.file) throw new RecordsError('NO_FILE', 'Attach your class list (Excel or CSV).', 400);
+  const out = await records.fillSheet(userIdOf(req), String(req.params.examId).slice(0, 80), req.file.buffer, req.file.originalname, typeof req.body?.marksHeader === 'string' ? req.body.marksHeader.slice(0, 60) : undefined);
+  res.set({ 'Content-Type': out.mime, 'Content-Disposition': `attachment; filename="${out.filename.replace(/"/g, '')}"`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+    'X-Filled': String(out.filled), 'X-Matched-By': out.matchedBy, 'X-Marks-Column': encodeURIComponent(out.marksColumn), 'X-Not-In-Makdive': encodeURIComponent(out.notInMakdive.slice(0, 40).join(',')), 'X-Not-In-Your-List': encodeURIComponent(out.notInYourList.slice(0, 40).join(',')),
+    'Access-Control-Expose-Headers': 'X-Filled, X-Matched-By, X-Marks-Column, X-Not-In-Makdive, X-Not-In-Your-List, Content-Disposition' });
+  res.send(out.file);
+}));
 recordsRouter.get('/exams', run(async (req, res) => { res.json({ exams: await records.examsWithRecords(userIdOf(req)) }); }));
 recordsRouter.get('/exams/:examId/class.pdf', run(async (req, res) => { send(res, { data: await records.classPdf(userIdOf(req), String(req.params.examId).slice(0, 80)), mime: 'application/pdf', filename: `class-${String(req.params.examId).slice(0, 8)}.pdf` }, req.query.download === '1'); }));
 /** Saves records for an exam whose marks were already released (before records existed, or to add the marked papers once they are ready). */

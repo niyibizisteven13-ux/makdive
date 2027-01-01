@@ -119,6 +119,24 @@ function EntryCard({ reg, e, onDelete, first }: { reg: string; e: Entry; onDelet
   );
 }
 
+/** "Fill my class list": the list the lecturer's own system gave them comes back with the marks in it. */
+function FillList({ examId, title }: { examId: string; title: string }) {
+  const [msg, setMsg] = useState<string>(''); const [busy, setBusy] = useState(false);
+  const pick = async (file: File | undefined) => {
+    if (!file) return; setBusy(true); setMsg('');
+    try {
+      const fd = new FormData(); fd.append('sheet', file);
+      const r = await authFetch(`/api/records/exams/${encodeURIComponent(examId)}/fill`, { method: 'POST', body: fd });
+      if (!r.ok) { const j = await r.json().catch(() => ({})) as { error?: string }; throw new Error(j.error || 'That file could not be filled.'); }
+      const blob = await r.blob(); const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') ?? '')?.[1] ?? `${title}-with-marks`;
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      const miss = decodeURIComponent(r.headers.get('X-Not-In-Makdive') ?? ''); const extra = decodeURIComponent(r.headers.get('X-Not-In-Your-List') ?? '');
+      setMsg(`Filled ${r.headers.get('X-Filled')} marks in column "${decodeURIComponent(r.headers.get('X-Marks-Column') ?? 'Marks')}".${miss ? ` No paper yet for: ${miss}.` : ''}${extra ? ` Not in Makdive: ${extra}.` : ''}`);
+    } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
+  };
+  return (<><label className="dz-btn" style={{ cursor: busy ? 'wait' : 'pointer' }}>{busy ? 'Filling…' : 'Fill my class list'}<input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden disabled={busy} onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ''; }} /></label>{msg && <span role="status" style={{ flexBasis: '100%', color: 'var(--mute)', fontSize: 13 }}>{msg}</span>}</>);
+}
+
 function StudentView({ reg, user }: { reg: string; user?: User | null }) {
   const [s, setS] = useState<Student | null>(null); const [err, setErr] = useState(''); const [edit, setEdit] = useState(false); const [name, setName] = useState('');
   const load = useCallback(() => { setErr(''); authFetch(`/api/records/students/${encodeURIComponent(reg)}`).then((r) => jsonOf<Student>(r)).then((j) => { setS(j); setName(j.name ?? ''); }).catch((e) => setErr(e.message)); }, [reg]);
@@ -179,7 +197,10 @@ function Search({ user }: { user?: User | null }) {
           <p style={{ margin: '0 0 6px', color: 'var(--mute)', fontSize: 14 }}>Every approved paper of an exam, marked in pen, in one PDF.</p>
           {exams.map((x) => (
             <div className="rc-class" key={x.examId}><span className="m"><b>{x.course ? `${x.course} · ` : ''}{x.title}</b><br /><span style={{ color: 'var(--mute)', fontSize: 13 }}>{x.students} {x.students === 1 ? 'student' : 'students'} · {date(x.date)}</span></span>
-              <button className="dz-btn ghost" onClick={() => void save(`/api/records/exams/${encodeURIComponent(x.examId)}/class.pdf`, `${x.title}-class.pdf`)}>Download class PDF</button></div>
+              <button className="dz-btn ghost" onClick={() => void save(`/api/records/exams/${encodeURIComponent(x.examId)}/class.pdf`, `${x.title}-class.pdf`)}>Class PDF</button>
+              <button className="dz-btn ghost" onClick={() => void save(`/api/records/exams/${encodeURIComponent(x.examId)}/marks.xlsx`, `${x.title}-marks.xlsx`)}>Marks sheet</button>
+              <button className="dz-btn ghost" onClick={() => void save(`/api/records/exams/${encodeURIComponent(x.examId)}/marks.csv`, `${x.title}-marks.csv`)}>CSV</button>
+              <FillList examId={x.examId} title={x.title} /></div>
           ))}
         </section>
       )}
