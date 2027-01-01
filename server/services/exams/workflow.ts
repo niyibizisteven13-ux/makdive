@@ -50,7 +50,7 @@ export function proposeGroups(exam: ExamRecord, isPlaceholder: (s: Submission) =
 }
 
 export interface WorkflowStages { received: number; identified: number; pagesTotal: number; pagesOrganized: number; merged: number; marking: number; marksSaved: number; annotated: number; completed: number; exceptions: number }
-export interface WorkflowException { candidateId: string | null; type: 'no_scheme' | 'unidentified' | 'possible_continuation' | 'failed' | 'needs_review' | 'missing_page' | 'not_marked' | 'marked_paper_pending'; detail: string; action: string; members?: string[] }
+export interface WorkflowException { candidateId: string | null; type: 'no_scheme' | 'unidentified' | 'possible_continuation' | 'failed' | 'needs_review' | 'missing_page' | 'not_marked' | 'marked_paper_pending' | 'different_test'; detail: string; action: string; members?: string[] }
 
 export function stagesOf(exam: ExamRecord, isPlaceholder: (s: Submission) => boolean, exceptions: number): WorkflowStages {
   const subs = exam.submissions.filter((s) => !s.fromChat); const latest = exam.artifacts.find((a) => a.status === 'ready');
@@ -58,3 +58,36 @@ export function stagesOf(exam: ExamRecord, isPlaceholder: (s: Submission) => boo
     merged: (exam.merges ?? []).filter((m) => !m.undoneAt).length, marking: exam.submissions.filter((s) => ['validating', 'recognizing', 'matching_questions', 'marking', 'verifying', 'generating_artifacts'].includes(s.state)).length,
     marksSaved: Object.keys(exam.results).length, annotated: exam.submissions.filter((s) => latest?.candidatePdfs?.[s.id]).length, completed: currentSummaries(exam).summaries.filter((x) => x.complete).length, exceptions };
 }
+
+
+// ── AI recognition of which scripts are one student's, with a check in code that must also pass ───────────────────────────────────────────────────────
+
+export interface ScriptDigest { id: string; label: string; pages: number; placeholder: boolean; labels: number[]; head: string; tail: string }
+
+/** Question numbers a transcript shows, in order ("1)", "Q2.", "Question 3:"). */
+export function labelsIn(lines: string[]): number[] {
+  const out: number[] = [];
+  for (const l of lines) { const m = /^\s*(?:q(?:uestion)?\.?\s*)?(\d{1,2})\s*[).:]/i.exec(l); if (m) out.push(Number(m[1])); }
+  return out;
+}
+
+/**
+ * The paper itself must show the order fits: the first script stops at question k, and each next script carries on at k or k+1 (or, with no question
+ * number, is the rest of an answer still being written). A script with an identity of its own is never a continuation. This is checked in code whatever the AI said.
+ */
+export function continuityOk(primary: ScriptDigest, members: ScriptDigest[]): { ok: boolean; why: string } {
+  if (!members.length) return { ok: false, why: 'no pages to add' };
+  if (!primary.labels.length) return { ok: false, why: `${primary.label} shows no question numbers to continue from` };
+  let cursor = Math.max(...primary.labels);
+  for (const m of members) {
+    if (!m.placeholder) return { ok: false, why: `${m.label} has an identity of its own` };
+    if (!m.head.trim()) return { ok: false, why: `${m.label} has no readable writing` };
+    if (m.labels.length) { const first = m.labels[0]; if (first !== cursor && first !== cursor + 1) return { ok: false, why: `${m.label} starts at question ${first}, which does not follow question ${cursor}` }; cursor = Math.max(cursor, ...m.labels); }
+  }
+  return { ok: true, why: `question numbers run on without a gap (${primary.label} ends at ${Math.max(...primary.labels)})` };
+}
+
+export const AI_GROUP_SYSTEM = `You decide which scanned exam scripts are the pages of ONE student. Each script below is a file that was uploaded on its own. Some are the first page of a student's paper; others are later pages of the same paper that were saved separately.
+Group scripts ONLY when the writing itself shows they are the same paper: the same name or number written on them, printed page numbers that continue, or the question numbers and the sentence flow running on from one to the next (a script that starts in the middle of an answer, or at the next question number, with no name of its own).
+Uploaded at the same time or next to each other is NOT evidence. A script that shows its own name or number is a different student from one that shows another. If you are not sure, do not group: say so. List the scripts of a group in page order. Give a confidence from 0 to 1 and the evidence you used.`;
+export const AI_GROUP_SCHEMA = { type: 'object', additionalProperties: false, required: ['groups'], properties: { groups: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['scripts', 'confidence', 'evidence'], properties: { scripts: { type: 'array', items: { type: 'string' }, minItems: 2 }, confidence: { type: 'number' }, evidence: { type: 'string' } } } } } } as const;

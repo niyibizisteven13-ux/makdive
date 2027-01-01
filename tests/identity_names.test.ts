@@ -12,7 +12,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'share-'));
 for (const k of ['EXAMS_DIR', 'DOCUMENTS_DIR', 'RECORDS_DIR', 'RECORD_FILES_DIR', 'NOTEBOOKS_DIR', 'FILES_DIR', 'FILE_STORE_DIR', 'JOBS_DIR', 'ASSESSMENTS_DIR', 'COURSES_DIR', 'ACCOUNT_DIR', 'SHARES_DIR']) process.env[k] = path.join(tmp, k.toLowerCase());
 process.env.FILE_URL_SECRET = 'f'.repeat(40); process.env.APP_BASE_URL = 'https://makdive.example.org';
 const { externalMarking: ext, examStore, examService, records, shares } = await import('../server/runtime.ts') as any;
-const { resolveIdentity, sameName } = await import('../server/services/exams/identity.ts');
+const { resolveIdentity, sameName, testFromPaper, courseCodeOf, isGenericTitle, sameTest } = await import('../server/services/exams/identity.ts');
 const U = 'lecturer-1';
 const wait = async (c: () => Promise<boolean>, ms = 25000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await c()) return true; await new Promise((r) => setTimeout(r, 150)); } return false; };
 
@@ -75,4 +75,15 @@ test('a paper with nothing readable is still marked under a made-up label, and g
   await records.syncExam(U, examId); assert.equal((await records.student(U, 'DANA-KAGABO')).name, 'Dana Kagabo'); await assert.rejects(records.student(U, 'C001'), /No record/, 'nothing is left under the old label'); assert.equal((await records.student(U, 'C002')).entries.length, 1, 'the other paper is untouched');
   assert.equal((await platformDeps.setIdentity(U, examId, 'C002', '2024-1')).now, '2024-1'); await assert.rejects(platformDeps.setIdentity(U, examId, 'DANA-KAGABO', '2024-1'), /already has the identity/, 'two papers cannot share an identity');
   await assert.rejects(platformDeps.setIdentity(U, examId, 'NOBODY', 'Eve Ntare'), /No paper labelled/); await assert.rejects(platformDeps.setIdentity(U, examId, 'C002', '??'), /Could not read/);
+});
+
+test('the test name and course code are read from the top of the paper, and only what is written', () => {
+  const doc = (lines: string[], y0 = 100) => ({ pages: [{ page: 1, readingOrder: lines.map((_, i) => `e${i}`), elements: lines.map((text, i) => ({ id: `e${i}`, text, crossedOut: false, region: { x0: 0, y0: y0 + i * 40, x1: 900, y1: y0 + i * 40 + 30 } })) }] }) as any;
+  assert.deepEqual(testFromPaper(doc(['ECO2131 Mathematics for Economists - Test 1', 'Name: Alice Uwase', 'Reg no: 2200000001', '1) answer'])), { course: 'ECO2131', title: 'ECO2131 Mathematics for Economists - Test 1' });
+  assert.deepEqual(testFromPaper(doc(['University of Rwanda', 'Module: MTH 101 Calculus', 'Test: Continuous Assessment 2'])), { course: 'MTH101', title: 'MTH 101 Calculus' });
+  assert.equal(testFromPaper(doc(['Name: Alice Uwase', 'Reg no: 2200000001', 'Question 1: solve the following'])).course, null, 'nothing is invented when no test is named');
+  assert.deepEqual(testFromPaper(doc(['Name: Alice', 'Mid-Semester Test'])), { course: null, title: 'Mid-Semester Test' });
+  assert.equal(testFromPaper(doc(['ECO2131 Test'], 900)).course, null, 'text far down the page is an answer, not a header');
+  assert.equal(courseCodeOf('eco 2131: test 1'), 'ECO2131'); assert.equal(courseCodeOf('Reg no: 2200000001'), null); assert.ok(isGenericTitle('Examination')); assert.ok(isGenericTitle('Test 2')); assert.ok(!isGenericTitle('ECO2131 Mathematics for Economists'));
+  assert.ok(sameTest({ title: 'ECO2131 Test 1' }, { title: 'eco 2131 - test 1' })); assert.ok(sameTest({ title: 'Mid-sem', course: 'ECO2131' }, { title: 'ECO2131 Mid-sem test' })); assert.ok(!sameTest({ title: 'ECO2131 Test 1' }, { title: 'ECO2131 Final exam' })); assert.ok(!sameTest({ title: 'ECO2131 Test 1' }, { title: 'MTH1010 Test 1' }));
 });

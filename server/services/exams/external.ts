@@ -124,7 +124,7 @@ export function createExternalMarking(deps: ExternalDeps) {
     const exams = (await deps.store.list(userId, 50)).filter((e) => !e.archivedAt);
     return exams.map((e) => {
       const sv = confirmedScheme(e); const results = Object.values(e.results);
-      return { examId: e.id, title: e.title, scripts: e.submissions.length, withMarks: results.length, schemeStatus: sv ? 'confirmed' : e.schemes.length ? 'not confirmed' : 'none', externalAiAllowed: !!e.externalAi?.enabled };
+      return { examId: e.id, title: e.title, course: e.course ?? null, scripts: e.submissions.length, withMarks: results.length, schemeStatus: sv ? 'confirmed' : e.schemes.length ? 'not confirmed' : 'none', externalAiAllowed: !!e.externalAi?.enabled };
     });
   }
 

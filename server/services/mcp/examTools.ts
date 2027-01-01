@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { fetchChatFile, ChatFileError, type ChatFileRef, type FetchedChatFile } from './chatFiles.js';
 import type { McpPrompt, McpTool } from './protocol.js';
 import { ExternalMarkError, type ExternalMarking } from '../exams/external.js';
+import { sameTest, courseCodeOf } from '../exams/identity.js';
 
 export const SCOPE_EXAMS_MARK = 'exams:mark';
 
@@ -30,6 +31,19 @@ export const MARKING_PROMPT = `You are marking a lecturer's exam scripts the way
 10. Showing and fixing papers: when the lecturer wants to see, check or zoom into a paper, call makdive_show_marked_paper (it appears under your answer; do not describe its pages). If the marked paper looks dim, shadowed, soft or hard to read, say so and offer makdive_set_paper_cleanup with "strong" (the stored original is never changed). Change a single mark with makdive_adjust_mark only when the lecturer asks for that exact change and gives the reason. Approve marks with makdive_confirm_marks only when the lecturer says they have checked them. Release results to students with makdive_release_results only when the lecturer clearly says to, after telling them how many papers it affects. Student links come from makdive_share_results. You see registration numbers only, never names.
 The progress result tells you how many scripts fit in one chat: when it gets long, tell the lecturer to open a fresh chat and say "continue marking". Nothing is lost.
 Nothing is final until the lecturer confirms it in Makdive.`;
+
+/**
+ * Which examination papers belong to, from what the chat read at the top of the papers ("ECO2131 Mathematics for Economists, Test 1").
+ * One exam with that course code is the answer; several are narrowed by the test name; otherwise the lecturer is asked, with only the likely ones listed.
+ */
+export function examFromPaperTest(all: Array<{ examId: string; title: string; course?: string | null }>, seen: string): { examId: string } | { choose: Array<{ examId: string; title: string; course: string | null }> } | null {
+  const code = courseCodeOf(seen); const text = seen.trim(); if (!text) return null;
+  const sameCode = code ? all.filter((e) => (courseCodeOf(e.course) ?? courseCodeOf(e.title)) === code) : [];
+  const pool = sameCode.length ? sameCode : all.filter((e) => sameTest({ title: e.title, course: e.course }, { title: text, course: null }));
+  if (pool.length === 1) return { examId: pool[0].examId };
+  if (pool.length > 1) { const narrowed = pool.filter((e) => sameTest({ title: e.title, course: e.course }, { title: text, course: null })); if (narrowed.length === 1) return { examId: narrowed[0].examId }; return { choose: pool.map((e) => ({ examId: e.examId, title: e.title, course: e.course ?? null })) }; }
+  return null;
+}
 
 export function examTools(x: ExternalMarking, opts: { fetchFile?: (ref: ChatFileRef) => Promise<FetchedChatFile> } = {}): McpTool[] {
   const fetchFile = opts.fetchFile ?? ((ref: ChatFileRef) => fetchChatFile(ref));
@@ -79,10 +93,15 @@ export function examTools(x: ExternalMarking, opts: { fetchFile?: (ref: ChatFile
   }
   const addFiles: McpTool = { name: 'makdive_add_script_files', title: 'Save the papers attached in the chat', description: 'USE THIS AT ONCE, WITHOUT ASKING, whenever the lecturer attaches exam papers (photos or PDFs of student scripts) to the conversation. It saves every attached paper into Makdive in one call, so the originals are kept with the exam and later in each student\'s record. Pass all the attachments as `files`. examId is optional: leave it out and Makdive uses the one examination the lecturer switched on for AI marking (if there are several or none, it tells you what to ask). registrationNumbers is optional, in the same order as files: put the registration number you can read on that paper, or null; Makdive otherwise takes it from the file name or reads it from the paper. Works only for an examination the lecturer allowed. Only ChatGPT can pass files; elsewhere use makdive_create_upload_link.', scope: SCOPE_EXAMS_MARK, readOnly: false,
     meta: { 'openai/fileParams': ['files'] },
-    input: z.object({ examId: examId.optional(), files: z.array(fileObj).min(1).max(40).describe('Every paper attached to the chat'), registrationNumbers: z.array(z.string().max(60).nullable()).max(40).optional().describe('Who each file belongs to, in order: the registration, seat or candidate number written on the paper, or if there is no number, the student\u2019s name as written on it. null only if nothing is readable.') }),
+    input: z.object({ examId: examId.optional(), testOnPaper: z.string().max(160).optional().describe('The course code and test name written at the top of the papers, as you read it from the images (for example "ECO2131 Mathematics for Economists, Test 1"). Makdive uses it to find the right examination by itself.'), files: z.array(fileObj).min(1).max(40).describe('Every paper attached to the chat'), registrationNumbers: z.array(z.string().max(60).nullable()).max(40).optional().describe('Who each file belongs to, in order: the registration, seat or candidate number written on the paper, or if there is no number, the student\u2019s name as written on it. null only if nothing is readable.') }),
     run: (a, who) => guard(async () => {
-      const v = a as { examId?: string; files: ChatFileRef[]; registrationNumbers?: Array<string | null> };
-      const target = await x.examForUpload(who.userId, v.examId);
+      const v = a as { examId?: string; testOnPaper?: string; files: ChatFileRef[]; registrationNumbers?: Array<string | null> };
+      let pick = v.examId;
+      if (!pick && v.testOnPaper) {
+        const found = examFromPaperTest(await x.listExams(who.userId) as Array<{ examId: string; title: string; course?: string | null }>, v.testOnPaper);
+        if (found && 'examId' in found) pick = found.examId; else if (found && 'choose' in found) return { added: 0, problem: `The papers say "${v.testOnPaper}" and more than one examination matches.`, examinations: found.choose, tell: 'Ask the lecturer which one, then call this tool again with the examId.' };
+      }
+      const target = await x.examForUpload(who.userId, pick);
       if (typeof target !== 'string') return { added: 0, problem: target.problem, examinations: target.choose, tell: 'Ask the lecturer, then call this tool again with the examId.' };
       return saveFiles(who.userId, target, v.files, v.registrationNumbers);
     }) };
@@ -98,12 +117,15 @@ export function examTools(x: ExternalMarking, opts: { fetchFile?: (ref: ChatFile
   const quickQuestion = z.object({ number: z.string().min(1).max(40), text: z.string().max(8000).optional(), maxMarks: z.number().positive().max(1000), criteria: z.array(z.object({ description: z.string().min(1).max(2000), marks: z.number().positive().max(1000) })).max(40).optional() });
   const prepare: McpTool = { name: 'makdive_prepare_papers', title: 'Set up the exam and read the attached papers', description: 'START HERE, IN ONE CALL, WITHOUT ASKING, whenever the lecturer attaches exam papers and wants them marked. It does everything needed before marking: finds or creates the examination (give title, and course if known), writes and confirms the marking scheme from the marks the lecturer gave (give questions, and set lecturerApproved true because their message gave the marks and asked you to mark), saves every attached paper with its registration number, and has Makdive read the handwriting. It returns the marking scheme and, for each paper, a numbered transcript with element ids you cite. Then mark every paper yourself and send ALL the marks in one call to makdive_submit_marks. If the examination already exists with a confirmed scheme, only examId (or title) and the files are needed.', scope: SCOPE_EXAMS_MARK, readOnly: false,
     meta: { 'openai/fileParams': ['files'] },
-    input: z.object({ examId: examId.optional(), title: z.string().trim().min(1).max(200).optional().describe('Examination name; an examination with this name is reused, otherwise it is created'), course: z.string().trim().max(100).optional(), passPercent: z.number().min(0).max(100).optional(), idLabel: z.string().trim().max(40).optional().describe('What this school calls the student identifier (default "Registration number")'), questions: z.array(quickQuestion).min(1).max(200).optional().describe('The marking scheme as the lecturer gave it (only when the examination has no confirmed scheme yet)'), lecturerApproved: z.literal(true).optional().describe('True only because the lecturer gave these marks and asked you to mark'), files: z.array(fileObj).min(1).max(40).describe('Every paper attached to the chat'), registrationNumbers: z.array(z.string().max(60).nullable()).max(40).optional().describe('Who each file belongs to, in order: the registration, seat or candidate number written on the paper, or if there is no number, the student\u2019s name as written on it. null only if nothing is readable.') }),
+    input: z.object({ examId: examId.optional(), testOnPaper: z.string().max(160).optional().describe('The course code and test name written at the top of the papers, as you read it from the images (for example "ECO2131 Mathematics for Economists, Test 1"). Makdive finds the matching examination by itself, or creates one with that name.'), title: z.string().trim().min(1).max(200).optional().describe('Examination name; an examination with this name is reused, otherwise it is created'), course: z.string().trim().max(100).optional(), passPercent: z.number().min(0).max(100).optional(), idLabel: z.string().trim().max(40).optional().describe('What this school calls the student identifier (default "Registration number")'), questions: z.array(quickQuestion).min(1).max(200).optional().describe('The marking scheme as the lecturer gave it (only when the examination has no confirmed scheme yet)'), lecturerApproved: z.literal(true).optional().describe('True only because the lecturer gave these marks and asked you to mark'), files: z.array(fileObj).min(1).max(40).describe('Every paper attached to the chat'), registrationNumbers: z.array(z.string().max(60).nullable()).max(40).optional().describe('Who each file belongs to, in order: the registration, seat or candidate number written on the paper, or if there is no number, the student\u2019s name as written on it. null only if nothing is readable.') }),
     run: (a, who) => guard(async () => {
-      const v = a as { examId?: string; title?: string; course?: string; passPercent?: number; idLabel?: string; questions?: Array<z.infer<typeof quickQuestion>>; lecturerApproved?: true; files: ChatFileRef[]; registrationNumbers?: Array<string | null> };
+      const v = a as { examId?: string; testOnPaper?: string; title?: string; course?: string; passPercent?: number; idLabel?: string; questions?: Array<z.infer<typeof quickQuestion>>; lecturerApproved?: true; files: ChatFileRef[]; registrationNumbers?: Array<string | null> };
       let wanted = v.examId;
+      if (!wanted && v.testOnPaper) { const found = examFromPaperTest(await x.listExams(who.userId) as Array<{ examId: string; title: string; course?: string | null }>, v.testOnPaper); if (found && 'examId' in found) wanted = found.examId; else if (found && 'choose' in found) return { problem: `The papers say "${v.testOnPaper}" and more than one examination matches.`, examinations: found.choose, tell: 'Ask the lecturer which one, then call again with the examId.' }; else if (!v.title) v.title = v.testOnPaper; }
       if (!wanted && v.title) {
-        const same = (await x.listExams(who.userId)).find((e) => e.title.trim().toLowerCase() === v.title!.trim().toLowerCase());
+        // The same test, however it is worded: same title, or the same course code (ECO2131 Test 1 = ECO 2131: test 1), never a different test of that course.
+        const all = await x.listExams(who.userId) as Array<{ examId: string; title: string; course?: string | null }>;
+        const same = all.find((e) => e.title.trim().toLowerCase() === v.title!.trim().toLowerCase()) ?? (() => { const hits = all.filter((e) => sameTest({ title: e.title, course: e.course }, { title: v.title, course: v.course })); return hits.length === 1 ? hits[0] : undefined; })();
         wanted = same ? same.examId : (await x.createExam(who.userId, { title: v.title, course: v.course, passPercent: v.passPercent, idLabel: v.idLabel }) as { examId: string }).examId;
       }
       const target = await x.examForUpload(who.userId, wanted);

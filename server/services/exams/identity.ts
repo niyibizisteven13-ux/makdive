@@ -85,3 +85,38 @@ export function resolveIdentity(raw: string | null | undefined): ResolvedIdentit
 }
 /** The same person, however the name is written (case, accents, word order). */
 export const sameName = (a?: string | null, b?: string | null) => { const n = (x?: string | null) => String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' '); return !!n(a) && n(a) === n(b); };
+
+
+// ── The test (examination) the paper says it is for ───────────────────────────────────────────────────────────────────────────────────────────────
+/** A course code such as ECO2131 or "MTH 101": letters then digits, written together or with a space or dash. Returned without the separator, upper case. */
+export function courseCodeOf(text: string | null | undefined): string | null {
+  const m = /\b([A-Za-z]{2,4})[\s\-]?(\d{3,4}[A-Za-z]?)\b/.exec(String(text ?? '')); return m ? `${m[1]}${m[2]}`.toUpperCase() : null;
+}
+export const isGenericTitle = (t: string | null | undefined) => !t || /^(?:examination|exam|test|quiz|untitled|new (?:exam|test|examination)|marking)\b[\s\d.-]*$/i.test(t.trim());
+const TEST_LABEL = String.raw`(?:exam(?:ination)?|test|quiz|assessment|module|course|subject|unit|paper|title|cat|epreuve|imbonerabushobozi)`;
+const TEST_WORD = /\b(?:test|exam(?:ination)?|quiz|assessment|cat\b|continuous assessment|mid[\s-]?(?:semester|term|sem)|end[\s-]?of[\s-]?(?:semester|term)|final|resit|supplementary)/i;
+
+export interface PaperTest { course: string | null; title: string | null }
+/** The course code and test name written at the top of the first page ("ECO2131 Mathematics for Economists, Test 1"). Null when nothing like it is written. */
+export function testFromPaper(result: Pick<DocumentResult, 'pages'>): PaperTest {
+  const first = [...result.pages].sort((a, b) => a.page - b.page)[0]; if (!first) return { course: null, title: null };
+  const byId = new Map(first.elements.map((e) => [e.id, e]));
+  const ordered = first.readingOrder.length ? first.readingOrder.map((id) => byId.get(id)!).filter(Boolean) : first.elements;
+  const lines = ordered.filter((e) => !e.crossedOut && (e.region?.y0 ?? 0) <= 450).slice(0, 14).flatMap((e) => e.text.split(/\r?\n/)).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  let course: string | null = null; let title: string | null = null;
+  const clean = (v: string) => { const t = v.replace(/[_.…]{2,}/g, ' ').replace(/^[\s:,;\-–]+|[\s:,;\-–.]+$/g, '').replace(/\s+/g, ' ').trim(); return t.length >= 4 && t.length <= 120 && /\p{L}{3}/u.test(t) && !/illegible|\?/.test(t) && !/^\d+$/.test(t) ? t : null; };
+  for (const l of lines) {
+    if (/\b(?:names?|reg(?:istration)?|student|candidate|date|signature|marks?|score|total)\b\s*[:.\-–=]/i.test(l) && !courseCodeOf(l)) continue;
+    const labelled = new RegExp(String.raw`(?:^|[\s|,;(])${TEST_LABEL}\s*[:\-–=]\s*(.+)$`, 'i').exec(l);
+    if (!course) course = courseCodeOf(labelled?.[1] ?? l);
+    if (!title) { const v = labelled ? clean(labelled[1]) : TEST_WORD.test(l) || courseCodeOf(l) ? clean(l) : null; if (v) title = v; }
+    if (course && title) break;
+  }
+  return { course, title };
+}
+/** The same test, however it is written: the same course code, or the same title ignoring case and punctuation. */
+export function sameTest(a: { title?: string | null; course?: string | null }, b: { title?: string | null; course?: string | null }): boolean {
+  const ca = courseCodeOf(a.course) ?? courseCodeOf(a.title), cb = courseCodeOf(b.course) ?? courseCodeOf(b.title); const n = (t?: string | null) => String(t ?? '').toLowerCase().replace(/\b([a-z]{2,4})[\s-]?(\d{3,4}[a-z]?)\b/g, '$1$2').replace(/[^a-z0-9]+/g, ' ').trim();
+  if (ca && cb) return ca === cb && (n(a.title) === n(b.title) || isGenericTitle(a.title) || isGenericTitle(b.title) || (n(a.title).includes(n(b.title)) || n(b.title).includes(n(a.title))));
+  return !!n(a.title) && n(a.title) === n(b.title);
+}

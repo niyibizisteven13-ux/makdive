@@ -25,7 +25,7 @@ test.after(async () => { await queue.stop(); await fs.rm(root, { recursive: true
 
 const textOf = (req: ProviderRequest) => req.messages.map((m) => (typeof m.content === 'string' ? m.content : (m.content as any[]).map((c) => c.text ?? '').join(''))).join('\n');
 /** What the stand-in reader "sees" on page n of the script being processed. */
-const reader = { reads: [] as number[], printed: (n: number): number | null => n, printedFor: (_k: number): string | null => null as string | null, failAt: null as number | null, failOnce: true, qLines: (n: number): string[] => n === 1 ? ['1) first answer is here'] : n === 2 ? ['2) working starts here', 'line of working'] : ['more working continues', 'still the same answer'], marks: 0, prompts: [] as string[], starts: [] as string[] };
+const reader = { reads: [] as number[], printed: (n: number): number | null => n, printedFor: (_k: number): string | null => null as string | null, failAt: null as number | null, failOnce: true, qLines: (n: number): string[] => n === 1 ? ['1) first answer is here'] : n === 2 ? ['2) working starts here', 'line of working'] : ['more working continues', 'still the same answer'], marks: 0, aiGroups: (_l: string[], _p: string): Array<{ scripts: string[]; confidence: number; evidence: string }> => [], prompts: [] as string[], starts: [] as string[] };
 const scriptIndexOf = async (req: ProviderRequest): Promise<number> => { const m = /data:image\/(?:png|jpeg);base64,([A-Za-z0-9+\/=]+)/.exec(JSON.stringify(req.messages)); if (!m) return 1; const meta = await sharp(Buffer.from(m[1], 'base64')).metadata(); const ratio = (meta.height ?? 1) / (meta.width ?? 1); return [1, 2, 3].map((k) => [k, Math.abs(ratio - (880 + 40 * k) / 640)] as const).sort((a, b) => a[1] - b[1])[0][0]; };
 const adapter: ProviderAdapter = { name: 'stand-in', async *stream(req) {
   const sys = typeof req.messages[0].content === 'string' ? req.messages[0].content : ''; let out: unknown;
@@ -38,6 +38,8 @@ const adapter: ProviderAdapter = { name: 'stand-in', async *stream(req) {
   } else if (sys.startsWith('You look at scanned pages')) {
     const m = /pages (\d+) to (\d+)/.exec(textOf(req))!; const first = Number(m[1]); const last = Number(m[2]); reader.starts.push(`${first}-${last}`);
     out = { pages: Array.from({ length: last - first + 1 }, (_, i) => ({ page: first + i, startsNewStudent: (first + i - 1) % 4 === 0, name: null })) };
+  } else if (sys.startsWith('You decide which scanned exam scripts')) {
+    const labels = [...textOf(req).matchAll(/^SCRIPT (\S+)/gm)].map((m) => m[1]); out = { groups: reader.aiGroups(labels, textOf(req)) };
   } else if (sys.startsWith('You are an experienced examiner')) {
     const prompt = textOf(req); reader.marks++; reader.prompts.push(prompt);
     const ids = /Mark exactly these question ids: ([^\n.]+)/.exec(prompt)![1].split(',').map((x) => x.trim());
@@ -63,7 +65,7 @@ async function waitRun(examId: string) { for (let i = 0; i < 4000; i++) { const 
 // MADE-UP DATA ONLY: the student below does not exist.
 const REG = '2200000001';
 reader.qLines = (n) => (n === 1 ? ['1) answer one'] : n === 2 ? ['2) answer two', '3) answer three'] : ['4) answer four']); reader.printed = () => null;
-const jpg = (n: number, q = 92) => sharp({ create: { width: 640, height: 880 + 40 * n, channels: 3, background: { r: 252, g: 250, b: 244 } } }).composite([{ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="${880 + 40 * n}"><text x="60" y="120" font-size="46" fill="#223">page ${n} writing ${n * 7}</text><rect x="${40 + n * 90}" y="300" width="${120 + n * 30}" height="${90 + n * 25}" fill="#223"/></svg>`) }]).jpeg({ quality: q }).toBuffer();
+let salt = 0; const jpg = (n: number, q = 92, s2 = ++salt) => sharp({ create: { width: 640, height: 880 + 40 * n, channels: 3, background: { r: 252, g: 250, b: 244 } } }).composite([{ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="${880 + 40 * n}"><text x="60" y="120" font-size="46" fill="#223">page ${n} writing ${n * 7}</text><rect x="${10 + (s2 % 40) * 2}" y="${860 - (s2 % 17) * 7}" width="6" height="6" fill="#223"/><rect x="${40 + n * 90}" y="300" width="${120 + n * 30}" height="${90 + n * 25}" fill="#223"/></svg>`) }]).jpeg({ quality: q }).toBuffer();
 
 const fileStoreRef = fileStore; void fileStoreRef;
 async function upload(title: string, ids: Array<string | null>) {
@@ -138,4 +140,41 @@ test('without proof, pages are NOT merged: separate students, and the report say
 test('an exam with no confirmed scheme asks for it instead of guessing, and an archived exam is refused', async () => {
   const bare = await exams.createExam(U, { title: 'no scheme' }); const r = await exams.markAll(U, bare.id); assert.equal(r.started, false); assert.equal(r.reason, 'no_scheme'); assert.ok(r.report.exceptions.some((x: any) => x.type === 'no_scheme'));
   const ex = await upload('arch', [REG]); await exams.archiveExam(U, ex); await assert.rejects(exams.markAll(U, ex), (x: any) => x.code === 'ARCHIVED'); await assert.rejects(exams.markAll('someone-else', ex), (x: any) => x.status === 404);
+});
+
+const firstPageLines = (header: string[]) => (k: number) => (k === 1 ? [...header, '1) answer one'] : k === 2 ? ['2) answer two', '3) answer three'] : ['4) answer four']);
+const resetReader = () => { reader.reads = []; reader.marks = 0; reader.failAt = null; reader.printedFor = () => null; reader.aiGroups = () => []; };
+
+test('the AI recognises the continuation pages; the merge happens only because the question numbers also run on in the writing', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = firstPageLines([]); let prompt = '';
+  reader.aiGroups = (labels, p) => { prompt = p; return [{ scripts: [labels.find((l) => l === REG)!, ...labels.filter((l) => l !== REG)], confidence: 0.93, evidence: 'the same paper: answers continue from question 1 to 2, 3 and 4 with no name on the later pages' }]; };
+  const examId = await upload('ai group', [REG, null, null]); await exams.markAll(U, examId); const rep = await waitReport(examId);
+  assert.match(prompt, /SCRIPT 2200000001 \(has its own identity\)/); assert.match(prompt, /no name or number found on it/); assert.ok(!/Test Student/.test(prompt), 'the student name is not sent to the AI');
+  assert.equal(rep.merged.length, 1); assert.match(rep.merged[0].reason, /AI confidence 93%/); assert.match(rep.merged[0].reason, /checked: question numbers run on/);
+  assert.equal(rep.stages.received, 1); assert.equal(rep.students.length, 1); assert.equal(rep.students[0].candidateId, REG); assert.equal(rep.students[0].total, 8); assert.equal(rep.exceptions.filter((x: any) => x.type === 'possible_continuation').length, 0);
+});
+
+test('a confident AI is not enough: a gap in the question numbers, low confidence, or two identities keep the scripts apart', { timeout: 180_000 }, async () => {
+  // gap: the second script starts at question 4 while the first ends at question 1
+  resetReader(); reader.qLines = (k: number) => (k === 1 ? ['1) answer one'] : k === 2 ? ['4) answer four'] : ['5) answer five']);
+  reader.aiGroups = (labels) => [{ scripts: [REG, ...labels.filter((l) => l !== REG)], confidence: 0.97, evidence: 'looks like the same paper' }];
+  let examId = await upload('gap', [REG, null, null]); await exams.markAll(U, examId); let rep = await waitReport(examId);
+  assert.equal(rep.merged.length, 0); assert.equal(rep.stages.received, 3); const g = rep.exceptions.find((x: any) => x.type === 'possible_continuation'); assert.ok(g, 'reported for the lecturer'); assert.match(g.detail, /not confirmed/); assert.match(g.detail, /does not follow question 1/);
+  // low confidence
+  resetReader(); reader.qLines = firstPageLines([]); reader.aiGroups = (labels) => [{ scripts: [REG, ...labels.filter((l) => l !== REG)], confidence: 0.6, evidence: 'maybe' }];
+  examId = await upload('low', [REG, null, null]); await exams.markAll(U, examId); rep = await waitReport(examId); assert.equal(rep.merged.length, 0); assert.equal(rep.stages.received, 3); assert.match(rep.exceptions.find((x: any) => x.type === 'possible_continuation').detail, /60%/);
+  // two scripts that each carry their own identity are never one student, whatever the AI says
+  resetReader(); reader.qLines = firstPageLines([]); reader.aiGroups = (labels) => [{ scripts: labels.slice(0, 2), confidence: 0.99, evidence: 'same paper' }];
+  examId = await upload('two ids', [REG, '2200000002', null]); await exams.markAll(U, examId); rep = await waitReport(examId); assert.equal(rep.merged.length, 0); assert.ok(rep.stages.received >= 3);
+});
+
+test('the test name on the paper is read and used: an untitled exam is named, a title the lecturer set is never overwritten, a paper from another course is flagged', { timeout: 180_000 }, async () => {
+  resetReader(); reader.qLines = firstPageLines(['Course: ECO2131 Mathematics for Economists', 'Test 1: Mid-Semester']);
+  const bare = await exams.createExam(U, {}); assert.equal(bare.title, 'Examination'); await exams.setSchemeJson(U, bare.id, SCHEME as any, { confirm: true });
+  await exams.addSubmissions(U, bare.id, [{ name: 'a.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'a.jpg', candidateId: REG }]); await exams.markAll(U, bare.id); await waitReport(bare.id);
+  const e = await exams.load(U, bare.id); assert.equal(e.course, 'ECO2131'); assert.match(e.title, /ECO2131 Mathematics for Economists|Mid-Semester/i); assert.equal(e.submissions[0].testName.course, 'ECO2131');
+  // the lecturer's own title and course stay, and a paper that names a different course is reported
+  const own = await exams.createExam(U, { title: 'MTH1010 Calculus Test', course: 'MTH1010' }); await exams.setSchemeJson(U, own.id, SCHEME as any, { confirm: true });
+  await exams.addSubmissions(U, own.id, [{ name: 'b.jpg', buffer: await jpg(1), mime: 'image/jpeg' }], [{ fileName: 'b.jpg', candidateId: REG }]); await exams.markAll(U, own.id); const rep = await waitReport(own.id); const e2 = await exams.load(U, own.id);
+  assert.equal(e2.title, 'MTH1010 Calculus Test'); assert.equal(e2.course, 'MTH1010'); const d = rep.exceptions.find((x: any) => x.type === 'different_test'); assert.ok(d, JSON.stringify(rep.exceptions)); assert.match(d.detail, /says ECO2131.*MTH1010/);
 });

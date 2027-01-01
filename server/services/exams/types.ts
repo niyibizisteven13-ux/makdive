@@ -99,6 +99,8 @@ export interface Submission {
   sources?: SubmissionSource[];
   /** The merge that made this script (see ExamRecord.merges). */
   mergeId?: string;
+  /** The course code and test name the paper itself says it is for (read from its header). */
+  testName?: { course: string | null; title: string | null };
 }
 
 /** How a script's first page was decided. 'ai' means Makdive looked at the page images and chose, so the lecturer is asked to check. */
@@ -316,7 +318,7 @@ export interface ExamRecord extends OwnedRecord {
   /** The page ledger: every page of every script. Built after upload, filled in as pages are read. */
   pages?: PageEntry[];
   /** The one-command workflow ("Mark all students"): where it is, and what it did on the way. */
-  workflow?: { state: 'reading' | 'grouping' | 'marking' | 'done' | 'failed'; engine: 'makdive' | 'chat'; startedAt: string; finishedAt?: string; merged: Array<{ candidateId: string; pages: number; reason: string }>; error?: string };
+  workflow?: { state: 'reading' | 'grouping' | 'marking' | 'done' | 'failed'; engine: 'makdive' | 'chat'; startedAt: string; finishedAt?: string; merged: Array<{ candidateId: string; pages: number; reason: string }>; /** Scripts that may belong together but were not proven, with the reasons found (the AI's reading included). */ suggestions?: Array<{ primaryId: string; memberIds: string[]; reason: string }>; error?: string };
   /** Merges of scripts into one student's script, newest last. An undone merge stays listed. */
   merges?: MergeRecord[];
   /** Set when the lecturer archived this examination: hidden from the active lists, read-only, kept for years. */

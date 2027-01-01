@@ -80,3 +80,17 @@ test('review queue and class report: real figures, most serious first, no names'
   assert.equal((await call('makdive_class_report', { examId }, { userId: 'someone-else', scopes: new Set([SCOPE_EXAMS_MARK]) })).error, 'No such examination.');
   const dl = await call('makdive_where_to_download', { examId }); assert.match(dl.records, /\/records$/); assert.ok(dl.files.length >= 3);
 });
+
+test('papers that name a test go to the examination Makdive already has for it, with no question when it is clear', async () => {
+  const { examFromPaperTest } = await import('../server/services/mcp/examTools.ts');
+  const all = [{ examId: 'a', title: 'ECO2131 Mathematics for Economists: Test 1', course: 'ECO2131' }, { examId: 'b', title: 'MTH1010 Calculus Test', course: 'MTH1010' }];
+  assert.deepEqual(examFromPaperTest(all, 'ECO 2131 Mathematics for Economists, Test 1'), { examId: 'a' }, 'the same test, written differently');
+  assert.deepEqual(examFromPaperTest(all, 'ECO2131'), { examId: 'a' }, 'one exam has that course code');
+  assert.deepEqual(examFromPaperTest(all, 'mth 1010'), { examId: 'b' });
+  const two = [...all, { examId: 'c', title: 'ECO2131 Final Examination', course: 'ECO2131' }];
+  assert.deepEqual(examFromPaperTest(two, 'ECO2131 Mathematics for Economists Test 1'), { examId: 'a' }, 'the test name settles it when a course has several');
+  const amb = examFromPaperTest(two, 'ECO2131') as any; assert.deepEqual(amb.choose.map((x: any) => x.examId).sort(), ['a', 'c'], 'only the likely ones are offered');
+  assert.equal(examFromPaperTest(all, 'Physics PHY3000 test'), null, 'an unknown test matches nothing: a new exam is made, or the lecturer is asked'); assert.equal(examFromPaperTest(all, '   '), null);
+  const tools = platformToolsForTest(); void tools;
+});
+function platformToolsForTest() { return null; }

@@ -27,9 +27,10 @@ import { classStatistics, currentSummaries, effectiveMarks, openFlags, schemeOf,
 import { changedQuestions, extractScheme, questionKey, validateScheme, type MarkingScheme } from './scheme.js';
 import { DEFAULT_PREFERENCES, type ArtifactSet, type AuditEvent, type CandidateResult, type CandidateState, type ExamEvent, type ExamRecord, type LayoutOverride, type MarkingPreferences, type MarkingRun, type MergeRecord, type PenKind, type PenMark, type QuestionResult, type SchemeVersion, type Submission } from './types.js';
 import { buildWorkbook } from './workbook.js';
-import { identityFromPaper, isPlaceholderId, sameName, resolveIdentity } from './identity.js';
+import { identityFromPaper, isPlaceholderId, sameName, resolveIdentity, testFromPaper, isGenericTitle, courseCodeOf } from './identity.js';
 import { buildMergedPdf, planMerge, type PageRef } from './merge.js';
-import { proposeGroups, stagesOf, type WorkflowException } from './workflow.js';
+import { proposeGroups, stagesOf, labelsIn, continuityOk, AI_GROUP_SYSTEM, AI_GROUP_SCHEMA, type WorkflowException, type ScriptDigest } from './workflow.js';
+import { generateStructured } from '../ai/llm/structuredJson.js';
 
 /**
  * Examination marking service: exams, versioned marking schemes, candidate uploads, background marking
@@ -334,7 +335,12 @@ export function createExamService(deps: ExamDeps) {
     await ensureLedger(userId, examId);
     const { record, cached } = await recognizeSubmission(userId, sub, undefined, examId);
     if (!cached) await charge(userId, examId, null, { model: record.result.model ?? 'reading', input: record.result.usage.input, output: record.result.usage.output, what: 'read' });
-    await mutate(userId, examId, (e) => { const x = e.submissions.find((y) => y.id === sub.id); if (x) x.documentId = record.id; });
+    const test = testFromPaper(record.result);
+    await mutate(userId, examId, (e) => {
+      const x = e.submissions.find((y) => y.id === sub.id); if (!x) return; x.documentId = record.id;
+      // The test the paper names is kept on the script and fills in an exam with no course or only a generic title (never a title the lecturer set).
+      if (test.course || test.title) { x.testName = test; if (test.course && !e.course) e.course = test.course.slice(0, 100); if (test.title && isGenericTitle(e.title)) e.title = test.title.slice(0, 200); }
+    });
     return record;
   }
   /** Reads one script's handwriting now (or returns the reading it already has). Null when Makdive cannot read it. */
@@ -742,10 +748,17 @@ export function createExamService(deps: ExamDeps) {
     const veryUnclear = elements.filter((el) => el.uncertainty === 'high').length;
     const tiled = pages.filter((pg) => pg.tiling);
     // The name and number written on the paper replace a made-up id (STUDENT1, C001) and a file-name label.
-    const written = identityFromPaper(record.result);
+    const written = identityFromPaper(record.result); const test = testFromPaper(record.result);
     let identified = '';
     await mutate(userId, examId, (e) => {
       if (!runLive(e, runId)) return;
+      // The test the paper names: kept on the script, and used to fill in an examination that has no course or only a generic title. A title or course
+      // the lecturer already set is never overwritten.
+      if (test.course || test.title) {
+        const sx = e.submissions.find((x) => x.id === sub.id); if (sx) sx.testName = test;
+        if (test.course && !e.course) e.course = test.course.slice(0, 100);
+        if (test.title && isGenericTitle(e.title)) e.title = test.title.slice(0, 200);
+      }
       const s = e.submissions.find((x) => x.id === sub.id)!; s.documentId = record.id; s.recognitionCached = cached; s.recognitionKey = key;
       const placeholder = isPlaceholderId(s.candidateId, s.identity);
       const stem = s.fileName.replace(/\.[a-z0-9]+$/i, '').slice(0, 60);
@@ -1442,17 +1455,66 @@ export function createExamService(deps: ExamDeps) {
   const activeRun = (e: ExamRecord) => e.runs.some((r) => !FINISHED_RUN.includes(r.state));
   const wfLabel = (e: ExamRecord, id: string) => e.submissions.find((s) => s.id === id)?.candidateId ?? id;
 
-  /** Combines pages that the printed page numbers prove belong together. Weaker evidence is only reported as a suggestion. Safe to run again. */
+  /**
+   * Combines the pages of one student that were saved as separate scripts. Two kinds of proof merge them automatically:
+   *  1. the printed page numbers ("Page 1 of 3" plus the missing 2 and 3), and
+   *  2. the AI reads the scripts and recognises the continuation, AND the question numbers in the writing run on without a gap, in code.
+   * Anything weaker is reported as a suggestion with the reasons, never done. Safe to run again.
+   */
   async function autoGroup(userId: string, examId: string) {
     const exam = await load(userId, examId); assertActive(exam);
     const proposals = proposeGroups(exam, isPlaceholderSub, (id) => isReleased(exam.results[id]));
     const merged: Array<{ candidateId: string; pages: number; reason: string }> = []; const failed: Array<{ primary: string; members: string[]; error: string }> = [];
-    for (const g of proposals.filter((x) => x.certainty === 'certain')) {
-      try { const r = await mergeScripts(userId, examId, { primary: g.primary, scripts: [g.primary, ...g.members] }); merged.push({ candidateId: r.candidateId, pages: r.pages, reason: g.reason }); }
-      catch (e) { failed.push({ primary: wfLabel(exam, g.primary), members: g.members.map((m) => wfLabel(exam, m)), error: e instanceof Error ? e.message : 'failed' }); }
+    const doMerge = async (primary: string, members: string[], reason: string) => {
+      try { const r = await mergeScripts(userId, examId, { primary, scripts: [primary, ...members] }); merged.push({ candidateId: r.candidateId, pages: r.pages, reason }); return true; }
+      catch (e) { failed.push({ primary: wfLabel(exam, primary), members: members.map((m) => wfLabel(exam, m)), error: e instanceof Error ? e.message : 'failed' }); return false; }
+    };
+    for (const g of proposals.filter((x) => x.certainty === 'certain')) await doMerge(g.primary, g.members, g.reason);
+    // The AI's reading of the remaining scripts.
+    const weak = proposals.filter((x) => x.certainty === 'suggested'); const leftover: typeof weak = [];
+    const ai = weak.length ? await aiGroups(userId, examId).catch(() => []) : [];
+    const aiKey = (ids: string[]) => ids.join('|');
+    const aiFor = new Map(ai.map((g) => [aiKey([g.primaryId, ...g.memberIds]), g] as const));
+    for (const g of weak) {
+      const hit = ai.find((a) => a.primaryId === g.primary && a.memberIds.every((m) => g.members.includes(m)));
+      if (hit && hit.auto && (await load(userId, examId)).submissions.some((s) => s.id === g.primary)) { if (await doMerge(hit.primaryId, hit.memberIds, hit.reason)) continue; }
+      leftover.push(hit ? { ...g, reason: `${hit.reason}` } : g);
     }
-    const suggested = proposals.filter((x) => x.certainty === 'suggested').map((g) => ({ primary: wfLabel(exam, g.primary), primaryId: g.primary, members: g.members.map((m) => wfLabel(exam, m)), memberIds: g.members, reason: g.reason }));
+    void aiFor;
+    const fresh = await load(userId, examId);
+    const suggested = leftover.filter((g) => fresh.submissions.some((s) => s.id === g.primary)).map((g) => ({ primary: wfLabel(fresh, g.primary), primaryId: g.primary, members: g.members.map((m) => wfLabel(fresh, m)), memberIds: g.members, reason: g.reason }));
     return { merged, suggested, failed };
+  }
+
+  /** Asks the AI which unlabelled scripts carry on an earlier one; each answer is then checked against the question numbers in the writing. */
+  async function aiGroups(userId: string, examId: string): Promise<Array<{ primaryId: string; memberIds: string[]; confidence: number; auto: boolean; reason: string }>> {
+    const exam = await load(userId, examId); const agent = await deps.agent(userId); if (agent.supportsVision === false && !agent.model) return [];
+    const cand = exam.submissions.filter((s) => !s.fromChat && s.fileId && !isReleased(exam.results[s.id]) && s.documentId).slice(0, 40);
+    if (cand.length < 2 || !cand.some(isPlaceholderSub)) return [];
+    const digests: ScriptDigest[] = [];
+    for (const s of cand) {
+      const doc = await deps.documents.get(userId, s.documentId!).catch(() => null); if (!doc) continue;
+      const lines = doc.result.pages.flatMap((p) => p.elements.map((e) => e.text).filter((t): t is string => !!t && t.trim().length > 0));
+      digests.push({ id: s.id, label: s.candidateId, pages: s.pages, placeholder: isPlaceholderSub(s), labels: labelsIn(lines), head: lines.slice(0, 4).join(' / ').slice(0, 320), tail: lines.slice(-3).join(' / ').slice(-240) });
+    }
+    if (digests.length < 2) return [];
+    const byLabel = new Map(digests.map((d) => [d.label.toLowerCase(), d]));
+    const prompt = digests.map((d) => `SCRIPT ${d.label}${d.placeholder ? ' (no name or number found on it)' : ' (has its own identity)'}: ${d.pages} page(s); question numbers seen: ${d.labels.join(', ') || 'none'}\n  starts: ${d.head || '(nothing readable)'}\n  ends: ${d.tail || '(nothing readable)'}`).join('\n\n');
+    const res = await generateStructured<{ groups: Array<{ scripts: string[]; confidence: number; evidence: string }> }>(agent.adapter, { model: agent.model, system: AI_GROUP_SYSTEM, schema: AI_GROUP_SCHEMA as never, prompt, maxTokens: 1500 });
+    await charge(userId, examId, null, { model: agent.model, input: res.usage.input, output: res.usage.output, what: 'read' }).catch(() => undefined);
+    const out: Array<{ primaryId: string; memberIds: string[]; confidence: number; auto: boolean; reason: string }> = [];
+    const taken = new Set<string>();
+    for (const g of res.data.groups) {
+      const ds = g.scripts.map((l) => byLabel.get(String(l).toLowerCase())); if (ds.some((d) => !d) || new Set(g.scripts).size !== g.scripts.length) continue;
+      const list = ds as ScriptDigest[]; if (list.some((d) => taken.has(d.id))) continue;
+      const [primary, ...members] = list; const check = continuityOk(primary, members); const real = list.filter((d) => !d.placeholder);
+      // Two different identities are never one student, whatever the AI says.
+      if (real.length > 1) continue;
+      const confident = g.confidence >= 0.85;
+      for (const d of list) taken.add(d.id);
+      out.push({ primaryId: primary.id, memberIds: members.map((m) => m.id), confidence: g.confidence, auto: confident && check.ok && !members.some((m) => !m.placeholder), reason: `${g.evidence.trim().slice(0, 300)} (AI confidence ${Math.round(g.confidence * 100)}%; ${check.ok ? 'checked: ' : 'not confirmed: '}${check.why})` });
+    }
+    return out;
   }
 
   /** What is done, what is in progress and what needs the lecturer, from the stored data. Registration numbers (or the identity on the paper) only. */
@@ -1465,11 +1527,13 @@ export function createExamService(deps: ExamDeps) {
       const sub = exam.submissions.find((s) => s.id === sc.submissionId)!;
       if (sc.phase === 'failed') exceptions.push({ candidateId: sc.candidateId, type: 'failed', detail: sc.error ?? 'Processing failed.', action: 'Resume processing; if it fails again the paper may be unreadable or damaged.' });
       else if (sc.phase === 'waiting' && !exam.results[sc.submissionId] && !running && !!sv?.scheme && !sub.fromChat && sub.via !== 'ai_app') exceptions.push({ candidateId: sc.candidateId, type: 'not_marked', detail: 'Not marked yet.', action: 'Mark all students again, or resume processing.' });
+      const said = sub.testName?.course; const mine = courseCodeOf(exam.course) ?? courseCodeOf(exam.title);
+      if (said && mine && said !== mine) exceptions.push({ candidateId: sc.candidateId, type: 'different_test', detail: `This paper says ${said}${sub.testName?.title ? ` (${sub.testName.title})` : ''}, but this examination is ${mine}. It may belong to another examination.`, action: 'Check the paper. If it is in the wrong examination, upload it to the right one.' });
       if (!sub.fromChat && isPlaceholderSub(sub)) exceptions.push({ candidateId: sc.candidateId, type: 'unidentified', detail: 'No registration number or name could be read on this paper, so it has a made-up label.', action: 'Tell Makdive who this is (or merge it into the student it belongs to).' });
       const bad = sc.check.issues.filter((i) => i.severity !== 'info'); if (sc.phase === 'done' && bad.length) { const miss = bad.find((i) => i.code === 'missing_page'); exceptions.push({ candidateId: sc.candidateId, type: miss ? 'missing_page' : 'needs_review', detail: bad.slice(0, 2).map((i) => i.detail).join(' '), action: miss ? 'Find the missing page and add it (or merge it in).' : 'Check the flagged pages or answers.' }); }
     }
     const g = await Promise.resolve(proposeGroups(exam, isPlaceholderSub, (id) => isReleased(exam.results[id]))).then((x) => x.filter((y) => y.certainty === 'suggested'));
-    for (const s of g) exceptions.push({ candidateId: wfLabel(exam, s.primary), type: 'possible_continuation', detail: s.reason, action: 'Merge them if they are the same student (Merge Scripts), otherwise leave them.', members: s.members.map((m) => wfLabel(exam, m)) });
+    for (const s of g) exceptions.push({ candidateId: wfLabel(exam, s.primary), type: 'possible_continuation', detail: exam.workflow?.suggestions?.find((x) => x.primaryId === s.primary && s.members.some((m) => x.memberIds.includes(m)))?.reason ?? s.reason, action: 'Merge them if they are the same student (Merge Scripts), otherwise leave them.', members: s.members.map((m) => wfLabel(exam, m)) });
     const { summaries } = currentSummaries(exam);
     const students = summaries.map((s) => ({ candidateId: s.candidateId, pages: exam.submissions.find((x) => x.id === s.submissionId)?.pages ?? 0, total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, markedPaper: !!latest?.candidatePdfs?.[s.submissionId], needsLook: s.openFlags > 0 }));
     const stages = stagesOf(exam, isPlaceholderSub, exceptions.length);
@@ -1504,7 +1568,8 @@ export function createExamService(deps: ExamDeps) {
         await readAll();
         await setWf((w) => { w.state = 'grouping'; });
         const g = await autoGroup(userId, examId);
-        if (g.merged.length) { await setWf((w) => { w.merged = g.merged; }); await readAll(); }
+        await setWf((w) => { w.suggestions = g.suggested.map((x) => ({ primaryId: x.primaryId, memberIds: x.memberIds, reason: x.reason })); if (g.merged.length) w.merged = g.merged; });
+        if (g.merged.length) await readAll();
         if (engine === 'makdive') {
           await setWf((w) => { w.state = 'marking'; });
           const cur = await load(userId, examId);
