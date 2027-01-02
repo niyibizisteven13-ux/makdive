@@ -1,4 +1,7 @@
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
+import { useLive } from '../live/live';
+import { clearCache } from '../live/cache';
+import { stopLive } from '../live/live';
 import { authService, type User } from '../auth/authService';
 
 /** The signed-in layout every Makdive page shares: sidebar on a laptop, tab bar on a phone, light or dark by the device. */
@@ -93,11 +96,25 @@ position:fixed;inset:0;z-index:40;overflow-y:auto;overflow-x:hidden;background:v
 @media(prefers-reduced-motion:reduce){.dz-skel{animation:none}}
 `;
 
-export default function AppShell({ active, user, children }: { active: string; user?: User | null; children: ReactNode }) {
-  const signOut = () => void authService.logout().finally(() => { window.location.href = '/'; });
+/** True inside the persistent shell: pages then render only their content and the sidebar and tab bar stay mounted while you move around. */
+export const ShellContext = createContext(false);
+/** Pages keep writing <AppShell active=…>; when the app already provides the shell this is just the content, otherwise it is the full layout as before. */
+export default function AppShell(props: { active: string; user?: User | null; children: ReactNode }) {
+  return useContext(ShellContext) ? <>{props.children}</> : <ShellFrame {...props} />;
+}
+
+/** A calm, honest connection note: shown only when live updates are down, so nobody trusts stale numbers without knowing. */
+function LiveNote() {
+  const s = useLive(); if (s !== 'offline') return null;
+  return <div role="status" style={{ position: 'fixed', top: 10, left: '50%', transform: 'translateX(-50%)', zIndex: 60, background: 'var(--ink)', color: 'var(--bg)', padding: '8px 16px', borderRadius: 999, fontSize: 13, fontWeight: 600 }}>Offline. Showing what was last loaded. Reconnecting…</div>;
+}
+
+export function ShellFrame({ active, user, children }: { active: string; user?: User | null; children: ReactNode }) {
+  const signOut = () => void authService.logout().finally(() => { stopLive(); clearCache(); window.location.href = '/'; });
   return (
     <div className="dz">
       <style>{SHELL_CSS}</style>
+      <LiveNote />
       <aside className="dz-side" aria-label="Main">
         <a className="dz-brand" href="/dashboard"><Logo />makdive</a>
         {NAV.map((n) => <a key={n.k} href={n.href} className={n.k === active ? 'on' : ''} aria-current={n.k === active ? 'page' : undefined}><Ic n={n.icon} />{n.label}</a>)}

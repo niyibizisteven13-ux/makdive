@@ -19,6 +19,7 @@ import { createScanRouter } from './routes/scanRoutes.js';
 import { buildToolset, toolsetVersion } from './toolset.js';
 import { shutdownOcr } from './services/documents/ocr.js';
 import { generalLimiter } from '../production/rateLimiter.js';
+import { createLiveRouter } from './routes/liveRoutes.js';
 import { requireAuth } from '../production/auth.js';
 import authRoutes from './routes/authRoutes.js';
 import { examsRouter, createUploadLinkRouter } from './routes/examRoutes.js';
@@ -96,6 +97,7 @@ app.use('/api/auth', authRoutes);
 app.use(createUploadLinkRouter());
 app.use(createScanRouter(scanService, async (u, e) => (await examStore.get(e, u))?.title ?? 'Examination'));
 app.use(createMakdiveSiteRouter());
+app.use('/api/events', requireAuth, createLiveRouter());
 app.use('/api/exams', requireAuth, examsRouter);
 app.use('/api/notebooks', requireAuth, notebooksRouter);
 app.use('/api/share', publicShareRouter);
@@ -121,7 +123,7 @@ app.use('/api', (req, res) => { res.status(404).json({ error: `No such endpoint:
 
 // The web app (built by Vite into dist/web). Makdive's own name, icon and manifest go in the head.
 const web = path.join(__dirname, 'web');
-app.use(express.static(web, { index: false, setHeaders(res, file) { if (path.dirname(file) === path.join(web, 'assets')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); } }));
+app.use(express.static(web, { index: false, setHeaders(res, file) { if (path.basename(file) === 'sw.js') res.setHeader('Cache-Control', 'no-cache'); if (path.dirname(file) === path.join(web, 'assets')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); } }));
 app.get('*', async (req, res, next) => {
   try {
     const html = await fs.readFile(path.join(web, 'index.html'), 'utf8');

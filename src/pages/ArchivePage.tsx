@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import AppShell from '../components/AppShell';
 import type { User } from '../auth/authService';
 import { authFetch } from '../utils/authFetch';
+import { useApi } from '../live/cache';
 
 /**
  * The archive: examinations the lecturer has finished with. They leave the active lists, become read-only and are kept for years. Every student
@@ -23,9 +24,7 @@ const CSS = `
 `;
 
 export default function ArchivePage({ user }: { user?: User | null }) {
-  const [items, setItems] = useState<Archived[] | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState('');
-  const load = useCallback(() => { authFetch('/api/exams/archived').then(async (r) => { if (!r.ok) throw new Error(); setItems(((await r.json()) as { exams: Archived[] }).exams); }).catch(() => { setItems([]); setErr('The archive could not be loaded.'); }); }, []);
-  useEffect(load, [load]);
+  const arch = useApi<{ exams: Archived[] }>('/api/exams/archived'); const items: Archived[] | null = arch.data ? arch.data.exams : arch.error ? [] : null; const [actionErr, setErr] = useState(''); const err = actionErr || (arch.error ? 'The archive could not be loaded.' : ''); const [busy, setBusy] = useState(''); const load = arch.reload;
   const restore = async (id: string) => { setBusy(id); try { const r = await authFetch(`/api/exams/${encodeURIComponent(id)}/restore`, { method: 'POST' }); if (!r.ok) throw new Error(); load(); } catch { setErr('That exam could not be restored.'); } finally { setBusy(''); } };
   return (
     <AppShell active="archive" user={user}>

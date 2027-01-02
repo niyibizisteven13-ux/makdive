@@ -2,6 +2,7 @@
  * Makdive's services, wired together: handwriting recognition, the examination service, marking with the lecturer's own AI
  * (Claude or ChatGPT through the connector) and notebooks. Every store is a folder on disk, owner-scoped, with its own retention.
  */
+import { publish } from './services/live/hub.js';
 import path from 'node:path';
 import { FileJobQueue } from './services/ai/jobs/fileJobQueue.js';
 import { prisma } from './db.js';
@@ -216,7 +217,7 @@ export async function startRuntime(): Promise<void> {
       startMarking: (u, e, o) => examService.startMarking(u, e, o), requestExport: (u, e) => examService.requestExport(u, e),
       syncRecords: (u, e) => records.syncExam(u, e), buildLedger: (u, e) => examService.ensureLedger(u, e), readScript: (u, e, sid) => examService.readScript(u, e, sid), log: (m, meta) => logger.info(m, meta),
     });
-    examStore.onWrite = (rec) => pipeline.schedule(rec.ownerId, rec.id);
+    examStore.onWrite = (rec) => { pipeline.schedule(rec.ownerId, rec.id); publish(rec.ownerId, 'exams', rec.id); };
   }
   const sweep = async () => {
     try {
