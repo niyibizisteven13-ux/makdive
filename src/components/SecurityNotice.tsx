@@ -62,7 +62,7 @@ function Sheet({ data, level: lv, onClose }: { data?: Status; level: string; onC
           <Row state={data.atRest.state} title="Stored on the server" body={data.atRest.detail} />
           <Row state="off" title="End-to-end encryption" body={data.endToEnd.detail} />
         </ul>}
-        <div className="sn-note"><b>Who can see your data</b><p>Your exams, papers and records belong to your account alone. Other lecturers and accounts cannot open them. Nothing goes to ChatGPT unless you ask it to mark.</p></div>
+        <div className="sn-note"><b>Your data is yours.</b><p>Only your account can open your exams, papers and records. Other lecturers and accounts can\u2019t.</p><p>Makdive processes your files only to run the service: scanning, marking and building reports. Nothing is shared with ChatGPT unless you ask it to mark.</p></div>
         <div className="sn-note"><b>When ChatGPT marks a paper</b><p>ChatGPT receives the page images it needs to read and mark them, so those pages are not hidden from it. Makdive sends registration numbers, not names, unless a paper carries only a name. After marking, Makdive sends nothing more, but ChatGPT keeps the chat under your ChatGPT settings. Delete the chat to remove it.</p></div>
         <div className="sn-note"><b>What Makdive can access</b><p>While the server is running it can open your papers to scan them, draw marks and build reports. Encryption at rest protects a stolen disk or backup, not the running service.</p></div>
         <p className="sn-foot">{checked ? `Measured on the server at ${checked}.` : ''}</p>
