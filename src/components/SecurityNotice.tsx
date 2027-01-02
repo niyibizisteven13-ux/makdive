@@ -16,12 +16,22 @@ const Dash = () => <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" f
 const level = (s?: Status) => !s ? 'wait' : s.transport.state === 'on' && s.atRest.state === 'on' ? 'good' : s.atRest.state === 'off' && s.transport.state === 'off' ? 'none' : s.atRest.state === 'off' ? 'transit' : 'some';
 const LINE: Record<string, string> = { wait: 'Checking protection…', good: 'Files and records are encrypted on Makdive\u2019s servers. Tap for details.', some: 'Protection is partly on. Tap to see what is and isn\u2019t.', transit: 'Your connection is encrypted. Stored files are not yet. Tap for details.', none: 'Not encrypted. Tap to see why.' };
 
+const SEEN = 'makdive-lock-intro';
+const SHORT: Record<string, string> = { wait: 'Checking', good: 'Encrypted', some: 'Partly encrypted', transit: 'Connection encrypted', none: 'Not encrypted' };
+
 export default function SecurityNotice() {
   const { data } = useApi<Status>('/api/security/status', { maxAgeMs: 60_000 }); const [open, setOpen] = useState(false); const lv = level(data);
+  // First visit on this device: the lock closes and its label shows once, then it stays a quiet icon. Only a "seen" flag is stored, nothing about the person.
+  const [intro, setIntro] = useState(false);
+  useEffect(() => { if (lv === 'wait') return; try { if (localStorage.getItem(SEEN)) return; localStorage.setItem(SEEN, '1'); } catch { return; } setIntro(true); const t = setTimeout(() => setIntro(false), 4200); return () => clearTimeout(t); }, [lv]);
   return (
     <>
       <style>{CSS}</style>
-      <button type="button" className={`sn-pill sn-${lv}`} onClick={() => setOpen(true)} aria-haspopup="dialog"><Lock s={14} open={lv === 'none'} /><span>{LINE[lv]}</span></button>
+      <div className="sn-bar">
+        <button type="button" className={`sn-icon sn-${lv}${intro ? ' sn-intro' : ''}`} onClick={() => { setIntro(false); setOpen(true); }} aria-haspopup="dialog" aria-label={`${SHORT[lv]}. ${LINE[lv]}`} title={SHORT[lv]}>
+          <span className="sn-label">{SHORT[lv]}</span><span className="sn-glyph"><Lock s={18} open={lv === 'none'} /></span>
+        </button>
+      </div>
       {open && createPortal(<div className="dz" style={{ position: 'static', overflow: 'visible', background: 'none' }}><style>{CSS}</style><Sheet data={data} level={lv} onClose={() => setOpen(false)} /></div>, document.body)}
     </>
   );
@@ -62,11 +72,19 @@ function Sheet({ data, level: lv, onClose }: { data?: Status; level: string; onC
 }
 
 const CSS = `
-.sn-pill{display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%;margin:0 auto 16px;padding:7px 14px;border:0;border-radius:10px;font:500 12.5px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;text-align:center;cursor:pointer;background:#fff3c4;color:#5b5636;box-shadow:0 1px .5px rgba(11,20,26,.13)}
-.sn-pill svg{flex:none}.sn-pill:hover{filter:brightness(.97)}.sn-pill:focus-visible{outline:2px solid #10a37f;outline-offset:2px}
-.sn-none{background:#ffe4e0;color:#7a2a20}.sn-wait{background:var(--fill);color:var(--mute)}
-@media(prefers-color-scheme:dark){.sn-pill{background:#1f2c34;color:#ffd279;box-shadow:none}.sn-none{background:#3a1f1c;color:#ffb4a8}.sn-wait{background:var(--fill);color:var(--mute)}}
-.sn-sheet,.sn-sheet *{scrollbar-width:none;-ms-overflow-style:none}.sn-sheet::-webkit-scrollbar{display:none}
+.sn-bar{display:flex;justify-content:flex-end;height:34px;margin:-8px 0 6px}
+.sn-icon{display:flex;align-items:center;gap:0;height:34px;padding:0;border:0;border-radius:999px;background:var(--fill);color:var(--mute);cursor:pointer;overflow:hidden;font:600 13px/1 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif}
+.sn-glyph{display:grid;place-items:center;width:34px;height:34px;flex:none}
+.sn-label{max-width:0;opacity:0;white-space:nowrap;transition:max-width .5s ease,opacity .4s ease,padding .5s ease}
+.sn-icon:hover .sn-label,.sn-icon:focus-visible .sn-label,.sn-intro .sn-label{max-width:190px;opacity:1;padding-left:14px}
+.sn-icon:focus-visible{outline:2px solid #10a37f;outline-offset:2px}
+.sn-good{background:rgba(16,163,127,.14);color:#0b8a6a}.sn-some,.sn-transit{background:rgba(199,119,0,.14);color:#a35f00}.sn-none{background:rgba(217,48,37,.12);color:#c0281d}
+@media(prefers-color-scheme:dark){.sn-good{color:#4fd1b0}.sn-some,.sn-transit{color:#ffb84d}.sn-none{color:#ff8f84}}
+.sn-intro .sn-glyph svg{animation:snlock 1.3s cubic-bezier(.3,1.4,.5,1) .3s both}
+.sn-intro{animation:snring 1.8s ease-out .3s 1}
+@keyframes snlock{0%{transform:translateY(-3px) scale(.7);opacity:0}45%{opacity:1}70%{transform:scale(1.22)}100%{transform:none}}
+@keyframes snring{0%{box-shadow:0 0 0 0 rgba(16,163,127,.55)}100%{box-shadow:0 0 0 16px rgba(16,163,127,0)}}
+@media(prefers-reduced-motion:reduce){.sn-intro .sn-glyph svg,.sn-intro{animation:none}.sn-label{transition:none}}
 .sn-scrim{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;animation:snf .18s ease-out}
 .sn-sheet{position:relative;width:100%;max-width:440px;max-height:92vh;overflow-y:auto;background:var(--card);color:var(--ink);border-radius:22px 22px 0 0;padding:10px 22px calc(22px + env(safe-area-inset-bottom));animation:snu .26s cubic-bezier(.2,.8,.2,1)}
 @media(min-width:640px){.sn-scrim{align-items:center}.sn-sheet{border-radius:22px;padding-top:28px;box-shadow:0 24px 80px rgba(0,0,0,.35)}.sn-grab{display:none}}
