@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { useLive } from '../live/live';
 import { clearCache } from '../live/cache';
 import { stopLive } from '../live/live';
+import { lockVault } from '../vault/session';
 import SecurityNotice from './SecurityNotice';
 import { authService, type User } from '../auth/authService';
 
@@ -15,6 +16,7 @@ export const ICONS: Record<string, ReactNode> = {
   book: <><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></>,
   plug: <><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></>,
   out: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="M16 17l5-5-5-5M21 12H9" /></>,
+  lock: <><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" /></>,
   plus: <path d="M12 5v14M5 12h14" />, right: <path d="M9 18l6-6-6-6" />,
 };
 export const Ic = ({ n, s = 18 }: { n: keyof typeof ICONS; s?: number }) => <svg aria-hidden width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{ICONS[n]}</svg>;
@@ -24,6 +26,7 @@ export const NAV: Array<{ k: string; label: string; href: string; icon: keyof ty
   { k: 'dash', label: 'Dashboard', href: '/dashboard', icon: 'grid' },
   { k: 'exams', label: 'Exams', href: '/exams', icon: 'file' },
   { k: 'records', label: 'Records', href: '/records', icon: 'users' },
+  { k: 'vault', label: 'Vault', href: '/vault', icon: 'lock', tab: false },
   { k: 'archive', label: 'Archive', href: '/archive', icon: 'archive', tab: false },
   { k: 'nb', label: 'Notebooks', href: '/notebooks', icon: 'book' },
   { k: 'connect', label: 'Connect', href: '/connect', icon: 'plug' },
@@ -112,7 +115,7 @@ function LiveNote() {
 }
 
 export function ShellFrame({ active, user, children }: { active: string; user?: User | null; children: ReactNode }) {
-  const signOut = () => void authService.logout().finally(() => { stopLive(); clearCache(); window.location.href = '/'; });
+  const signOut = () => void authService.logout().finally(() => { stopLive(); lockVault(); clearCache(); window.location.href = '/'; });
   return (
     <div className="dz">
       <style>{SHELL_CSS}</style>

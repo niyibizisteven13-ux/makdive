@@ -2,6 +2,7 @@
  * Makdive's services, wired together: handwriting recognition, the examination service, marking with the lecturer's own AI
  * (Claude or ChatGPT through the connector) and notebooks. Every store is a folder on disk, owner-scoped, with its own retention.
  */
+import { createVault, type VaultRecord } from './services/vault/vault.js';
 import { createSecurityStatus } from './services/security/status.js';
 import { publish } from './services/live/hub.js';
 import path from 'node:path';
@@ -233,6 +234,9 @@ export async function startRuntime(): Promise<void> {
 }
 export type { FileJobQueue };
 
+export const vaultStore = new OwnedRecordStore<VaultRecord>(process.env.VAULT_DIR ?? './data/vault', 10 * 365 * 24 * 60 * 60 * 1000);
+export const vault = createVault(vaultStore, fileStore);
+
 /** Measured protection status for the app, and the start-up pass that seals older plain items once a master key is configured. */
-export const security = createSecurityStatus([documentStore, examStore, recordStore, accountStore, shareStore, scanStore, notebookStore, fileStore, recordFiles]);
+export const security = createSecurityStatus([documentStore, examStore, recordStore, accountStore, shareStore, scanStore, notebookStore, vaultStore, fileStore, recordFiles]);
 void security.maintain();

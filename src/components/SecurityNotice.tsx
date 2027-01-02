@@ -7,7 +7,7 @@ import { useApi } from '../live/cache';
  * explanation. It shows only what the server has MEASURED (see /api/security/status): green means the control is on and verified, amber means partly, grey means not.
  * It never says "end-to-end": Makdive's server opens papers to scan, mark and show them to ChatGPT, and the sheet says so.
  */
-interface Status { checkedAt: string; transport: { state: 'on' | 'off'; detail: string }; atRest: { state: 'on' | 'partial' | 'off'; encrypted: number; plain: number; detail: string }; endToEnd: { state: 'off'; detail: string } }
+interface Status { checkedAt: string; transport: { state: 'on' | 'off'; detail: string }; atRest: { state: 'on' | 'partial' | 'off'; encrypted: number; plain: number; detail: string }; endToEnd: { state: 'off'; detail: string }; vault?: { setup: boolean } }
 
 const Lock = ({ s = 16, open = false }: { s?: number; open?: boolean }) => <svg aria-hidden width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d={open ? 'M8 10.5V7.5a4 4 0 0 1 7.6-1.7' : 'M8 10.5V7.5a4 4 0 0 1 8 0v3'} /><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none" /></svg>;
 const Tick = () => <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>;
@@ -37,11 +37,11 @@ export default function SecurityNotice() {
   );
 }
 
-function Row({ state, title, body }: { state: 'on' | 'partial' | 'off'; title: string; body: string }) {
+function Row({ state, title, body, tags }: { state: 'on' | 'partial' | 'off'; title: string; body: string; tags?: Partial<Record<'on' | 'partial' | 'off', string>> }) {
   return (
     <li className="sn-row">
       <span className={`sn-dot sn-dot-${state}`} aria-hidden>{state === 'on' ? <Tick /> : <Dash />}</span>
-      <div><b>{title}<em className={`sn-tag sn-tag-${state}`}>{state === 'on' ? 'On' : state === 'partial' ? 'Partly' : 'Off'}</em></b><p>{body}</p></div>
+      <div><b>{title}<em className={`sn-tag sn-tag-${state}`}>{tags?.[state] ?? (state === 'on' ? 'On' : state === 'partial' ? 'Partly' : 'Off')}</em></b><p>{body}</p></div>
     </li>
   );
 }
@@ -60,7 +60,8 @@ function Sheet({ data, level: lv, onClose }: { data?: Status; level: string; onC
         {data && <ul className="sn-list">
           <Row state={data.transport.state} title="In transit" body={data.transport.state === 'on' ? 'Everything between your device and Makdive travels over HTTPS.' : data.transport.detail} />
           <Row state={data.atRest.state} title="Stored on the server" body={data.atRest.detail} />
-          <Row state="off" title="End-to-end encryption" body={data.endToEnd.detail} />
+          <Row state={data.vault?.setup ? 'on' : 'off'} title="Private Vault" tags={{ on: 'Active', off: 'Not set up' }} body={data.vault?.setup ? 'Files in your vault are locked on your device with a key only you hold. Makdive cannot open them. Exams marked with ChatGPT are not part of the vault, because the server and ChatGPT must read those pages.' : 'The vault locks files on your device so that even Makdive cannot open them. Exams marked with ChatGPT cannot use it, because the server and ChatGPT must read those pages.'} />
+          <li className="sn-row"><a className="sn-vlink" href="/vault" onClick={onClose}>{data.vault?.setup ? 'Open my vault' : 'Set up my vault'}</a></li>
         </ul>}
         <div className="sn-note"><b>Your data is yours.</b><p>Only your account can open your exams, papers and records. Other lecturers and accounts can\u2019t.</p><p>Makdive processes your files only to run the service: scanning, marking and building reports. Nothing is shared with ChatGPT unless you ask it to mark.</p></div>
         <div className="sn-note"><b>When ChatGPT marks a paper</b><p>ChatGPT receives the page images it needs to read and mark them, so those pages are not hidden from it. Makdive sends registration numbers, not names, unless a paper carries only a name. After marking, Makdive sends nothing more, but ChatGPT keeps the chat under your ChatGPT settings. Delete the chat to remove it.</p></div>
@@ -105,6 +106,7 @@ const CSS = `
 .sn-tag{font-style:normal;font-size:11px;font-weight:700;letter-spacing:.02em;padding:2px 7px;border-radius:999px}
 .sn-tag-on{background:rgba(16,163,127,.14);color:#0b7a5f}.sn-tag-partial{background:rgba(199,119,0,.15);color:#a35f00}.sn-tag-off{background:var(--fill);color:var(--mute)}
 @media(prefers-color-scheme:dark){.sn-tag-on{color:#4fd1b0}.sn-tag-partial{color:#ffb84d}}
+.sn-vlink{margin-left:36px;font-weight:600;font-size:14px;color:#10a37f;text-decoration:none}.sn-vlink:hover{text-decoration:underline}
 .sn-note{padding:12px 14px;border-radius:14px;background:var(--bg);margin-bottom:10px}.sn-note b{font-size:14px}.sn-note p{margin:4px 0 0;color:var(--mute);font-size:13.5px;line-height:1.45}
 .sn-foot{margin:8px 0 12px;text-align:center;color:var(--mute);font-size:12px;min-height:14px}
 .sn-done{width:100%;min-height:46px;border:0;border-radius:999px;background:#10a37f;color:#fff;font:600 16px inherit;font-family:inherit;cursor:pointer}.sn-done:hover{filter:brightness(1.06)}
