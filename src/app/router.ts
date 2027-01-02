@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
  * Links need no changes: a normal click on an <a> that points at another screen of the app is handled here; everything else (new tab, download, other sites, server pages) behaves as before.
  */
 const SERVER_PATHS = /^\/(api|s|u|live|n|scan|assets|auth)(\/|$)/;
-const APP_PATH = /^\/(dashboard|exams|records|archive|account|notebooks|connect|connect-claude)(\/|$)/;
+const APP_PATH = /^\/(dashboard|exams|records|archive|sealed|account|notebooks|connect|connect-claude)(\/|$)/;
 export const isAppPath = (p: string) => APP_PATH.test(p);
 type Listener = () => void; const listeners = new Set<Listener>();
 const notify = () => listeners.forEach((l) => l());
