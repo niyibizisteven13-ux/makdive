@@ -13,6 +13,7 @@
     "build": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --sourcemap --outfile=dist/server.js && esbuild server/services/scan/worker.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/scanWorker.js",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit -p .",
+    "security:key": "node -e \"const c=require('node:crypto');console.log('k1:'+c.randomBytes(32).toString('base64'))\"",
     "test": "node --test --import tsx tests/*.test.ts",
     "prisma:migrate": "prisma migrate deploy"
   },
