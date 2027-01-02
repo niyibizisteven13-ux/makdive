@@ -1,0 +1,93 @@
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useApi } from '../live/cache';
+
+/**
+ * The encryption notice and the "Privacy & encryption" sheet, in the manner of a messaging app: a small lock line that is always in view, and one tap opens the full
+ * explanation. It shows only what the server has MEASURED (see /api/security/status): green means the control is on and verified, amber means partly, grey means not.
+ * It never says "end-to-end": Makdive's server opens papers to scan, mark and show them to ChatGPT, and the sheet says so.
+ */
+interface Status { checkedAt: string; transport: { state: 'on' | 'off'; detail: string }; atRest: { state: 'on' | 'partial' | 'off'; encrypted: number; plain: number; detail: string }; endToEnd: { state: 'off'; detail: string } }
+
+const Lock = ({ s = 16, open = false }: { s?: number; open?: boolean }) => <svg aria-hidden width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d={open ? 'M8 10.5V7.5a4 4 0 0 1 7.6-1.7' : 'M8 10.5V7.5a4 4 0 0 1 8 0v3'} /><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none" /></svg>;
+const Tick = () => <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>;
+const Dash = () => <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"><path d="M6 12h12" /></svg>;
+
+const level = (s?: Status) => !s ? 'wait' : s.transport.state === 'on' && s.atRest.state === 'on' ? 'good' : s.atRest.state === 'off' && s.transport.state === 'off' ? 'none' : s.atRest.state === 'off' ? 'transit' : 'some';
+const LINE: Record<string, string> = { wait: 'Checking protection…', good: 'Files and records are encrypted on Makdive\u2019s servers. Tap for details.', some: 'Protection is partly on. Tap to see what is and isn\u2019t.', transit: 'Your connection is encrypted. Stored files are not yet. Tap for details.', none: 'Not encrypted. Tap to see why.' };
+
+export default function SecurityNotice() {
+  const { data } = useApi<Status>('/api/security/status', { maxAgeMs: 60_000 }); const [open, setOpen] = useState(false); const lv = level(data);
+  return (
+    <>
+      <style>{CSS}</style>
+      <button type="button" className={`sn-pill sn-${lv}`} onClick={() => setOpen(true)} aria-haspopup="dialog"><Lock s={14} open={lv === 'none'} /><span>{LINE[lv]}</span></button>
+      {open && createPortal(<div className="dz" style={{ position: 'static', overflow: 'visible', background: 'none' }}><style>{CSS}</style><Sheet data={data} level={lv} onClose={() => setOpen(false)} /></div>, document.body)}
+    </>
+  );
+}
+
+function Row({ state, title, body }: { state: 'on' | 'partial' | 'off'; title: string; body: string }) {
+  return (
+    <li className="sn-row">
+      <span className={`sn-dot sn-dot-${state}`} aria-hidden>{state === 'on' ? <Tick /> : <Dash />}</span>
+      <div><b>{title}<em className={`sn-tag sn-tag-${state}`}>{state === 'on' ? 'On' : state === 'partial' ? 'Partly' : 'Off'}</em></b><p>{body}</p></div>
+    </li>
+  );
+}
+
+function Sheet({ data, level: lv, onClose }: { data?: Status; level: string; onClose: () => void }) {
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); document.addEventListener('keydown', k); const prev = document.body.style.overflow; document.body.style.overflow = 'hidden'; return () => { document.removeEventListener('keydown', k); document.body.style.overflow = prev; }; }, [onClose]);
+  const checked = data ? new Date(data.checkedAt).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' }) : '';
+  return (
+    <div className="sn-scrim" onClick={onClose}>
+      <div className="sn-sheet" role="dialog" aria-modal="true" aria-labelledby="sn-title" onClick={(e) => e.stopPropagation()}>
+        <div className="sn-grab" aria-hidden />
+        <button type="button" className="sn-x" onClick={onClose} aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+        <div className={`sn-hero sn-hero-${lv}`}><span className="sn-ring"><Lock s={44} open={lv === 'none'} /></span></div>
+        <h2 id="sn-title">Privacy &amp; encryption</h2>
+        <p className="sn-lead">{lv === 'good' ? 'Your exam files and records are stored encrypted. Here is exactly what that covers, and what it does not.' : lv === 'wait' ? 'Checking what is protected…' : 'Here is what is protected right now, measured on the server.'}</p>
+        {data && <ul className="sn-list">
+          <Row state={data.transport.state} title="In transit" body={data.transport.state === 'on' ? 'Everything between your device and Makdive travels over HTTPS.' : data.transport.detail} />
+          <Row state={data.atRest.state} title="Stored on the server" body={data.atRest.detail} />
+          <Row state="off" title="End-to-end encryption" body={data.endToEnd.detail} />
+        </ul>}
+        <div className="sn-note"><b>When ChatGPT marks a paper</b><p>ChatGPT receives the page images it needs to read and mark them, so those pages are not hidden from it. Makdive sends registration numbers, not names, unless a paper carries only a name.</p></div>
+        <div className="sn-note"><b>What Makdive can access</b><p>While the server is running it can open your papers to scan them, draw marks and build reports. Encryption at rest protects a stolen disk or backup, not the running service.</p></div>
+        <p className="sn-foot">{checked ? `Measured on the server at ${checked}.` : ''}</p>
+        <button type="button" className="sn-done" onClick={onClose}>Done</button>
+      </div>
+    </div>
+  );
+}
+
+const CSS = `
+.sn-pill{display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%;margin:0 auto 16px;padding:7px 14px;border:0;border-radius:10px;font:500 12.5px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;text-align:center;cursor:pointer;background:#fff3c4;color:#5b5636;box-shadow:0 1px .5px rgba(11,20,26,.13)}
+.sn-pill svg{flex:none}.sn-pill:hover{filter:brightness(.97)}.sn-pill:focus-visible{outline:2px solid #10a37f;outline-offset:2px}
+.sn-none{background:#ffe4e0;color:#7a2a20}.sn-wait{background:var(--fill);color:var(--mute)}
+@media(prefers-color-scheme:dark){.sn-pill{background:#1f2c34;color:#ffd279;box-shadow:none}.sn-none{background:#3a1f1c;color:#ffb4a8}.sn-wait{background:var(--fill);color:var(--mute)}}
+.sn-scrim{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;animation:snf .18s ease-out}
+.sn-sheet{position:relative;width:100%;max-width:440px;max-height:92vh;overflow-y:auto;background:var(--card);color:var(--ink);border-radius:22px 22px 0 0;padding:10px 22px calc(22px + env(safe-area-inset-bottom));animation:snu .26s cubic-bezier(.2,.8,.2,1)}
+@media(min-width:640px){.sn-scrim{align-items:center}.sn-sheet{border-radius:22px;padding-top:28px;box-shadow:0 24px 80px rgba(0,0,0,.35)}.sn-grab{display:none}}
+.sn-grab{width:38px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 12px}
+.sn-x{position:absolute;top:14px;right:14px;width:32px;height:32px;border-radius:50%;border:0;background:var(--fill);color:var(--mute);display:grid;place-items:center;cursor:pointer}
+.sn-hero{display:grid;place-items:center;margin:14px 0 10px}
+.sn-ring{width:92px;height:92px;border-radius:50%;display:grid;place-items:center;background:rgba(16,163,127,.12);color:#10a37f;box-shadow:0 0 0 10px rgba(16,163,127,.06)}
+.sn-hero-some .sn-ring,.sn-hero-transit .sn-ring{background:rgba(199,119,0,.12);color:#c77700;box-shadow:0 0 0 10px rgba(199,119,0,.06)}
+.sn-hero-none .sn-ring,.sn-hero-wait .sn-ring{background:var(--fill);color:var(--mute);box-shadow:0 0 0 10px rgba(128,128,128,.07)}
+.sn-sheet h2{margin:6px 0 6px;text-align:center;font-size:22px;letter-spacing:-.02em}
+.sn-lead{margin:0 0 16px;text-align:center;color:var(--mute);font-size:14.5px;line-height:1.45}
+.sn-list{list-style:none;margin:0 0 14px;padding:4px 0;background:var(--bg);border-radius:16px}
+.sn-row{display:flex;gap:12px;padding:12px 14px;align-items:flex-start}.sn-row+.sn-row{border-top:1px solid var(--line)}
+.sn-row b{display:flex;align-items:center;gap:8px;font-size:15px}.sn-row p{margin:3px 0 0;color:var(--mute);font-size:13.5px;line-height:1.45}
+.sn-dot{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:#fff;margin-top:1px}
+.sn-dot-on{background:#10a37f}.sn-dot-partial{background:#c77700}.sn-dot-off{background:#8e8e93}
+.sn-tag{font-style:normal;font-size:11px;font-weight:700;letter-spacing:.02em;padding:2px 7px;border-radius:999px}
+.sn-tag-on{background:rgba(16,163,127,.14);color:#0b7a5f}.sn-tag-partial{background:rgba(199,119,0,.15);color:#a35f00}.sn-tag-off{background:var(--fill);color:var(--mute)}
+@media(prefers-color-scheme:dark){.sn-tag-on{color:#4fd1b0}.sn-tag-partial{color:#ffb84d}}
+.sn-note{padding:12px 14px;border-radius:14px;background:var(--bg);margin-bottom:10px}.sn-note b{font-size:14px}.sn-note p{margin:4px 0 0;color:var(--mute);font-size:13.5px;line-height:1.45}
+.sn-foot{margin:8px 0 12px;text-align:center;color:var(--mute);font-size:12px;min-height:14px}
+.sn-done{width:100%;min-height:46px;border:0;border-radius:999px;background:#10a37f;color:#fff;font:600 16px inherit;font-family:inherit;cursor:pointer}.sn-done:hover{filter:brightness(1.06)}
+@keyframes snu{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}@keyframes snf{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.sn-sheet,.sn-scrim{animation:none}}
+`;

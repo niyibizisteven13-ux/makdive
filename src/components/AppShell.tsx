@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { useLive } from '../live/live';
 import { clearCache } from '../live/cache';
 import { stopLive } from '../live/live';
+import SecurityNotice from './SecurityNotice';
 import { authService, type User } from '../auth/authService';
 
 /** The signed-in layout every Makdive page shares: sidebar on a laptop, tab bar on a phone, light or dark by the device. */
@@ -123,6 +124,7 @@ export function ShellFrame({ active, user, children }: { active: string; user?: 
         <button type="button" onClick={signOut} className="dz-out"><Ic n="out" />Sign out</button>
       </aside>
       <main className="dz-main">
+        <SecurityNotice />
         {children}
       </main>
       <p className="dz-foot">{user?.email ? <>Signed in as {user.email} · </> : null}<a href="/account" className="dz-link">Account</a> · <button type="button" className="dz-link" onClick={signOut}>Sign out</button></p>

@@ -2,6 +2,7 @@
  * Makdive's services, wired together: handwriting recognition, the examination service, marking with the lecturer's own AI
  * (Claude or ChatGPT through the connector) and notebooks. Every store is a folder on disk, owner-scoped, with its own retention.
  */
+import { createSecurityStatus } from './services/security/status.js';
 import { publish } from './services/live/hub.js';
 import path from 'node:path';
 import { FileJobQueue } from './services/ai/jobs/fileJobQueue.js';
@@ -231,3 +232,7 @@ export async function startRuntime(): Promise<void> {
   setInterval(() => void sweep(), 60 * 60 * 1000).unref();
 }
 export type { FileJobQueue };
+
+/** Measured protection status for the app, and the start-up pass that seals older plain items once a master key is configured. */
+export const security = createSecurityStatus([documentStore, examStore, recordStore, accountStore, shareStore, scanStore, notebookStore, fileStore, recordFiles]);
+void security.maintain();
