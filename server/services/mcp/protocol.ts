@@ -103,6 +103,10 @@ export function createMcpHandler(tools: readonly McpTool[], info: McpServerInfo,
             tool.run(args.data as never, who),
             new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), TOOL_TIMEOUT_MS); }),
           ]);
+          if (out && typeof out === 'object' && '__mcpImages' in out) {
+            const im = (out as { __mcpImages: { text: string; images: Array<{ data: string; mimeType: string }> } }).__mcpImages;
+            return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: im.text }, ...im.images.map((i) => ({ type: 'image', data: i.data, mimeType: i.mimeType }))] } };
+          }
           if (out && typeof out === 'object' && '__mcpImage' in out) {
             const im = (out as { __mcpImage: { text: string; data: string; mimeType: string } }).__mcpImage;
             return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: im.text }, { type: 'image', data: im.data, mimeType: im.mimeType }] } };

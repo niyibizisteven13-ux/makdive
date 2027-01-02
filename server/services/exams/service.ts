@@ -16,7 +16,7 @@ import { computeLayout, elementBoxes, freeSpace, overlapArea, boxArea, SYMBOL, N
 import { renderPdfPages } from '../ai/files/pdfPages.js';
 import { processedToViewed } from './pdfGeometry.js';
 import { expandArchives, imagesToPdf, InputError, isPdf, isTyped, typedToPdf } from './inputs.js';
-import { processPage } from '../scan/process.js';
+import { scanPage as processPage } from '../scan/pool.js';
 import type { EnhanceMode } from '../scan/enhance.js';
 import type { Corners } from '../documents/perspective.js';
 import { needsScanRecognition, SCANNED_PAPER_MESSAGE } from './scanPolicy.js';
@@ -587,6 +587,34 @@ export function createExamService(deps: ExamDeps) {
     const questions = [...new Set(elements.map((x) => x.assignedQuestion).filter(Boolean) as string[])];
     return { registrationNumber: sub.candidateId, page, rowsFound: d.lines.length, rowsTranscribed: input.lines.length, rowsNeedingReview: elements.filter((x) => x.needsReview).length, questionsOnThisPage: questions, pagesRead: `${readPages} of ${sub.pages}`,
       next: readPages < sub.pages ? `Read the remaining pages (makdive_get_page_lines, then makdive_submit_page_reading for each).` : 'Every page is read. Call makdive_finish_marking: the marks will now be drawn beside the answers.' };
+  }
+
+
+  /**
+   * The AI app marks from the numbered page pictures and cites rows ("p2-L5") as its evidence. Makdive builds the reading from those citations, so positions come from the
+   * ink and the marks can be drawn beside the answers without a separate reading step. Text is what the AI app quoted; rows it never cited stay "not transcribed" and
+   * protected. Citations from an earlier marking are kept when a later one adds to them.
+   */
+  async function readFromRows(userId: string, examId: string, ref: string, cites: Array<{ id: string; quote?: string; question?: string }>) {
+    const rowOf = (id: string) => /^p(\d+)-L(\d+)$/.exec(id); const byPage = new Map<number, Map<string, { text: string; question?: string }>>();
+    const exam0 = await load(userId, examId); const sub0 = findSub(exam0, ref); if (!sub0) return { pages: 0 };
+    const prev = sub0.documentId ? await deps.documents.get(userId, sub0.documentId).catch(() => null) : null;
+    if (prev && prev.result.pipelineVersion !== AI_READING) return { pages: 0 }; // Makdive has its own reading: its ids are used as they are
+    for (const pg of prev?.result.pages ?? []) for (const el of pg.elements) { const m = rowOf(el.id); if (m && el.text) (byPage.get(pg.page) ?? byPage.set(pg.page, new Map()).get(pg.page)!).set(`L${m[2]}`, { text: el.text, ...((el as { assignedQuestion?: string }).assignedQuestion ? { question: (el as { assignedQuestion?: string }).assignedQuestion } : {}) }); }
+    let touched = 0;
+    for (const c of cites) { const m = rowOf(c.id); if (!m) continue; const page = Number(m[1]); (byPage.get(page) ?? byPage.set(page, new Map()).get(page)!).set(`L${m[2]}`, { text: (c.quote ?? '').trim() || (byPage.get(page)?.get(`L${m[2]}`)?.text ?? ''), ...(c.question ? { question: c.question } : {}) }); touched++; }
+    if (!touched) return { pages: 0 };
+    for (const [page, rows] of byPage) await submitPageReading(userId, examId, ref, page, { lines: [...rows].map(([id, v]) => ({ id, text: v.text, ...(v.question ? { question: v.question } : {}), ...(v.text ? {} : { unclear: true }) })) });
+    return { pages: byPage.size };
+  }
+
+
+  /** When ChatGPT is the examiner (this server has no AI of its own): who still needs marking, in groups sized to what one look at the pages can hold. */
+  async function chatPlan(userId: string, examId: string) {
+    const e = await load(userId, examId); const todo = e.submissions.filter((s) => !e.results[s.id]?.questions.some((q) => q.ai || q.override) && s.fileId);
+    const avg = todo.length ? Math.max(1, todo.reduce((a, s) => a + s.pages, 0) / todo.length) : 1; const perGroup = Math.max(1, Math.min(10, Math.floor(20 / avg)));
+    const batches: Array<Array<{ registrationNumber: string; pages: number }>> = []; for (let i = 0; i < todo.length; i += perGroup) batches.push(todo.slice(i, i + perGroup).map((s) => ({ registrationNumber: s.candidateId, pages: s.pages })));
+    return { toMark: todo.length, alreadyMarked: e.submissions.length - todo.length, scriptsPerGroup: perGroup, groups: batches.length, nextGroup: batches[0] ?? [], allGroups: batches.slice(0, 30) };
   }
 
   // ── Visual marking: what an AI app needs to see where the writing is, and to place marks itself ─────────────────────────────────────────────────────
@@ -2410,7 +2438,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    reEnhancePage, pageLines, submitPageReading, commonMistakesOf, consistencyOf, setNotifications, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
+    chatPlan, readFromRows, reEnhancePage, pageLines, submitPageReading, commonMistakesOf, consistencyOf, setNotifications, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }

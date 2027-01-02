@@ -31,7 +31,7 @@ import { createShares, type ShareRecord } from './services/shares.js';
 import type { CorrectionRecord } from './services/exams/corrections.js';
 import type { SkillRecord, RequestRecord } from './services/mcp/skillTools.js';
 import { createScanService, type ScanSession } from './services/scan/sessions.js';
-import { processPage } from './services/scan/process.js';
+import { scanPage as processPage } from './services/scan/pool.js';
 import sharp from 'sharp';
 import { imagesToPdf } from './services/exams/inputs.js';
 import { renderPdfPages } from './services/ai/files/pdfPages.js';
@@ -143,7 +143,8 @@ export const platformDeps = {
   records, shares,
   confirm: async (u: string, examId: string, reg: string, question?: string) => { await examService.confirmResults(u, examId, { submission: reg, ...(question ? { question } : {}) }); return { confirmed: true }; },
   release: (u: string, examId: string, refs: string[] | 'all') => examService.release(u, examId, refs).then((r: any) => ({ released: r.released as string[], skipped: r.skipped as Array<{ candidateId: string; reason: string }> })),
-  markAll: (u: string, examId: string) => examService.markAll(u, examId) as never, report: (u: string, examId: string) => examService.workflowReport(u, examId) as never,
+  engine: () => (userChatAvailable() ? 'makdive' : 'chatgpt') as 'makdive' | 'chatgpt', plan: (u: string, examId: string) => examService.chatPlan(u, examId),
+  markAll: (u: string, examId: string) => examService.markAll(u, examId, { engine: userChatAvailable() ? 'makdive' : 'chat' }) as never, report: (u: string, examId: string) => examService.workflowReport(u, examId) as never,
   recordHuman: (u: string, examId: string, rows: Array<{ registrationNumber: string; marks: Array<{ question: string; marks: number }> }>, replace?: boolean) => examService.recordHumanMarks(u, examId, rows, { replace }) as never,
   accuracy: (u: string, examId: string) => examService.accuracy(u, examId) as never, accuracyAll: (u: string) => examService.accuracyAcrossExams(u) as never,
   preview: (u: string, examId: string, scripts: string[]) => examService.previewMerge(u, examId, scripts) as never,
@@ -182,6 +183,7 @@ const scanPdf = async (data: Buffer) => {
 };
 export const externalMarking = createExternalMarking({
   scanAttachment, scanPdf,
+  readFromRows: (u, e, r, c) => examService.readFromRows(u, e, r, c), pageLines: (u, e, r, p) => examService.pageLines(u, e, r, p) as never,
   originalImage: async (u, fileId, originalPage) => { const f = await fileStore.read(fileId, u); if (f.meta.mime === 'application/pdf') { const r = await renderPdfPages(f.data, { pages: [originalPage ?? 1], maxPages: 1, maxSide: 2200, scale: 3 }); if (!r.pages[0]) throw new Error('no such page'); return r.pages[0]; } return sharp(f.data, { limitInputPixels: 120_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width: 2200, height: 2200, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer(); },
   store: examStore, documents: documentService,
   pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),

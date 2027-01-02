@@ -18,3 +18,9 @@ Scanning handwritten scripts with a phone camera (or uploaded photos), inside Ma
 - Pictures are sent only through the signed link's endpoints (private, not cached), never from public file addresses. A link reaches one lecturer's one examination.
 
 **Limits (see the release notes)**: live edge detection is a guide running on the phone; the server does the careful detection on the full photo. Upside-down pages are turned with the Rotate button (only sideways sheets are turned automatically). One photo of several pages is not split.
+
+## Throughput and the AI engine
+
+- **ChatGPT is the examiner.** The server needs no AI key to mark: `makdive_mark_all_students` says so and hands the scripts over in groups; the AI reads each script in one call (`makdive_get_script_pages`, rows numbered), saves a group in one call (`makdive_propose_marks_batch`) citing rows as evidence, and Makdive builds the reading from those citations and draws each mark beside them. With a server key, Makdive's own marker still works in the background as before.
+- **Page scanning runs on worker threads** (`SCAN_WORKERS`, default up to 3; `0` runs it in the main thread). Measured here on 8 photos of 7.7 MP: 18.1 s one after another in the main thread, freezing the server for up to 1.2 s at a time; 7.4 s on the pool, with the server frozen for about 6 ms. `npm run build` also builds `dist/scanWorker.js`, which must be deployed with `dist/server.js`.
+- ChatGPT's own calls are paced by ChatGPT; Makdive cannot speed those up.

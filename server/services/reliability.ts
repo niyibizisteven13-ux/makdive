@@ -41,3 +41,7 @@ export const newRequestId = () => randomUUID().slice(0, 8);
 export function logPaper(event: { requestId: string; op: string; examId?: string; reg?: string; version?: string; ms?: number; retries?: number; result: string; reason?: string; extra?: Record<string, unknown> }) {
   const { reg, examId, ...rest } = event; (event.result === 'ok' ? logger.info : logger.warn)(`[paper] ${event.op} ${event.result}`, { ...rest, exam: examId ? shortId(examId) : undefined, script: reg ? shortId(reg.toUpperCase()) : undefined });
 }
+
+/** At most n of these run at once; the rest wait their turn. Results come back in the order asked. */
+export function pLimit(n: number) { let active = 0; const queue: Array<() => void> = []; const next = () => { active--; queue.shift()?.(); };
+  return <T>(fn: () => Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => { const run = () => { active++; fn().then(resolve, reject).finally(next); }; if (active < n) run(); else queue.push(run); }); }

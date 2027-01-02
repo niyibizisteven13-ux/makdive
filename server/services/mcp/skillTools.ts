@@ -61,7 +61,7 @@ export function skillTools(d: SkillDeps): McpTool[] {
           const parsed = tool.input.safeParse(args); if (!parsed.success) throw Object.assign(new Error('bad'), { mcpMessage: `${name}: invalid arguments (${parsed.error.issues.slice(0, 2).map((x) => `${x.path.join('.') || 'input'}: ${x.message}`).join('; ')})` });
           const out = await tool.run(parsed.data as never, who);
           if (out && typeof out === 'object' && typeof (out as { error?: unknown }).error === 'string' && Object.keys(out).length <= 3) throw Object.assign(new Error('tool error'), { mcpMessage: String((out as { error: string }).error) });
-          if (out && typeof out === 'object' && '__mcpImage' in out) return null; if (out && typeof out === 'object' && '__mcpWidget' in out) return (out as { __mcpWidget: { structured: unknown } }).__mcpWidget.structured; return out;
+          if (out && typeof out === 'object' && ('__mcpImage' in out || '__mcpImages' in out)) return null; if (out && typeof out === 'object' && '__mcpWidget' in out) return (out as { __mcpWidget: { structured: unknown } }).__mcpWidget.structured; return out;
         };
         try { return { ran: true, builtIn: true, ...(await builtIn.run(call, params)) }; } catch (e) { return { ran: false, error: (e as { mcpMessage?: string }).mcpMessage ?? 'The skill could not run.' }; }
       }
@@ -75,7 +75,7 @@ export function skillTools(d: SkillDeps): McpTool[] {
         const parsed = tool.input.safeParse(args); if (!parsed.success) { log.push({ step: i + 1, label: s.label ?? s.tool, ok: false, error: `Invalid arguments: ${parsed.error.issues.slice(0, 3).map((x) => `${x.path.join('.') || 'input'}: ${x.message}`).join('; ')}` }); break; }
         try {
           const out = await tool.run(parsed.data as never, who); let shown: unknown = out; let structured: unknown = out;
-          if (out && typeof out === 'object' && '__mcpImage' in out) { shown = '[an image was produced; run that tool directly to see it]'; structured = null; } else if (out && typeof out === 'object' && '__mcpWidget' in out) { structured = (out as { __mcpWidget: { structured: unknown } }).__mcpWidget.structured; shown = (out as { __mcpWidget: { text: string } }).__mcpWidget.text; }
+          if (out && typeof out === 'object' && ('__mcpImage' in out || '__mcpImages' in out)) { shown = '[an image was produced; run that tool directly to see it]'; structured = null; } else if (out && typeof out === 'object' && '__mcpWidget' in out) { structured = (out as { __mcpWidget: { structured: unknown } }).__mcpWidget.structured; shown = (out as { __mcpWidget: { text: string } }).__mcpWidget.text; }
           outputs.push(structured); const text = JSON.stringify(shown); log.push({ step: i + 1, label: s.label ?? s.tool, ok: true, result: text.length > 1800 ? `${text.slice(0, 1800)}...(shortened)` : shown });
         } catch (e) { const m = (e as { mcpMessage?: string; message?: string }).mcpMessage ?? 'The step did not complete.'; log.push({ step: i + 1, label: s.label ?? s.tool, ok: false, error: m }); break; }
       }

@@ -7,7 +7,8 @@ import type { ExamRecord } from '../exams/types.js';
 import type { Corners, PhotoState } from '../documents/perspective.js';
 import { fingerprintFile } from '../exams/ledger.js';
 import { imagesToPdf } from '../exams/inputs.js';
-import { processPage, type ProcessedPage, type Rotation } from './process.js';
+import { type ProcessedPage, type Rotation } from './process.js';
+import { scanPage } from './pool.js';
 import type { EnhanceMode } from './enhance.js';
 import { ENHANCE_MODES } from './enhance.js';
 import type { QualityIssue } from './quality.js';
@@ -98,7 +99,7 @@ export function createScanService(deps: ScanDeps) {
     await mutate(userId, sessionId, (x) => { const q = x.pages.find((y) => y.id === pageId); if (q && q.version === version) { q.state = 'processing'; q.attempts++; } });
     try {
       const orig = (await deps.fileStore.read(p.originalFileId, userId)).data;
-      const r: ProcessedPage = await processPage(orig, { mode: p.mode, rotate: p.rotate, corners: p.corners, autoCrop: p.autoCrop });
+      const r: ProcessedPage = await scanPage(orig, { mode: p.mode, rotate: p.rotate, corners: p.corners, autoCrop: p.autoCrop });
       const [workingFileId, enhancedFileId, thumbFileId] = await Promise.all([put(userId, `page-${pageId.slice(0, 8)}-working.jpg`, r.working), put(userId, `page-${pageId.slice(0, 8)}-enhanced.jpg`, r.enhanced), sharp(r.enhanced).resize({ width: 360, height: 480, fit: 'inside' }).jpeg({ quality: 70 }).toBuffer().then((b) => put(userId, `page-${pageId.slice(0, 8)}-thumb.jpg`, b))]);
       await mutate(userId, sessionId, (x) => { const q = x.pages.find((y) => y.id === pageId); if (!q || q.version !== version) return; Object.assign(q, { state: 'ready', workingFileId, enhancedFileId, thumbFileId, photoState: r.state, note: r.note, cornersFrac: r.cornersFrac, autoRotated: r.autoRotated, applied: r.applied, quality: r.quality, width: r.width, height: r.height, updatedAt: now() }); delete q.error; });
     } catch (err) {
