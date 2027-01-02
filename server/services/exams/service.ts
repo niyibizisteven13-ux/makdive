@@ -15,7 +15,10 @@ import { verifyMarkedPdf } from './verifyPdf.js';
 import { computeLayout, elementBoxes, freeSpace, overlapArea, boxArea, SYMBOL, NOTE_CHAR, type PageBox } from './layout.js';
 import { renderPdfPages } from '../ai/files/pdfPages.js';
 import { processedToViewed } from './pdfGeometry.js';
-import { expandArchives, InputError, isPdf, isTyped, typedToPdf } from './inputs.js';
+import { expandArchives, imagesToPdf, InputError, isPdf, isTyped, typedToPdf } from './inputs.js';
+import { processPage } from '../scan/process.js';
+import type { EnhanceMode } from '../scan/enhance.js';
+import type { Corners } from '../documents/perspective.js';
 import { needsScanRecognition, SCANNED_PAPER_MESSAGE } from './scanPolicy.js';
 import { splitClassPdf } from './classSplit.js';
 import { loadPages } from '../documents/pages.js';
@@ -499,6 +502,39 @@ export function createExamService(deps: ExamDeps) {
   }
 
   async function cancelMarking(userId: string, examId: string) { await stopMarking(userId, examId); return { stopped: true, note: 'Marks already saved are kept. Use makdive_resume_processing to carry on.' }; }
+
+
+  /**
+   * Re-enhances one scanned page from its untouched original, when the AI app cannot read it well (for example to lift faint pencil). A different MODE keeps the page's
+   * shape exactly, so marks and positions stay valid. Different corners or rotation move things, so they are allowed only before the script has marks.
+   */
+  async function reEnhancePage(userId: string, examId: string, ref: string, page: number, o: { mode?: EnhanceMode; rotate?: number; corners?: Corners }) {
+    const exam = await load(userId, examId); assertActive(exam); const sub = findSub(exam, ref); if (!sub) throw new ExamInputError('UNKNOWN_CANDIDATE', `No script "${ref}".`, 404);
+    if (!sub.scan) throw new ExamInputError('NOT_SCANNED', 'This script was not scanned from a photo (it is a PDF or typed work), so there is nothing to enhance. Ask for a clearer photo if it is hard to read.', 409);
+    if (sub.scan.pages.some((p) => p.originalPage)) throw new ExamInputError('PDF_SCAN', 'This script came as a PDF of photos, which cannot be enhanced page by page. Ask for the photos themselves or a clearer scan.', 409);
+    const sp = sub.scan.pages.find((p) => p.n === page); if (!sp) throw new ExamInputError('UNKNOWN_PAGE', `This script has ${sub.scan.pages.length} scanned page(s).`, 404);
+    const res = exam.results[sub.id]; if (isReleased(res)) throw new ExamInputError('RELEASED', 'Results are released, so the page cannot change.', 409);
+    const moves = o.rotate !== undefined || !!o.corners; if (moves && res?.questions.length) throw new ExamInputError('WOULD_MOVE_MARKS', 'Rotating or re-cropping would move the writing away from where the marks are drawn. Change the enhancement mode instead, or mark this script again after re-cropping it (ask the lecturer).', 409);
+    const original = (await deps.fileStore.read(sp.originalFileId, userId)).data; const mode = (o.mode ?? (sp.mode as EnhanceMode));
+    const r = await processPage(original, { mode, ...(o.rotate !== undefined ? { rotate: (((o.rotate % 360) + 360) % 360) as 0 | 90 | 180 | 270 } : {}), ...(o.corners ? { corners: o.corners } : sp.photoState === 'manual' && sp.corners ? { corners: sp.corners as Corners } : {}) });
+    if (res?.questions.length && (Math.abs(r.width - sp.width) > 2 || Math.abs(r.height - sp.height) > 2)) throw new ExamInputError('WOULD_MOVE_MARKS', 'That setting changes the size of the page, which would move the marks. Nothing was changed.', 409);
+    // Rebuild the script's file from every page's enhanced copy, with this page replaced.
+    const pageIds: string[] = []; const images: Buffer[] = [];
+    for (const p of sub.scan.pages) { if (p.n === page) { const id = (await deps.fileStore.put({ userId, name: `page-${p.n}-enhanced.jpg`, mime: 'image/jpeg', kind: 'image', data: r.enhanced, ttlMs: RETENTION_MS })).id; pageIds.push(id); images.push(r.enhanced); } else { pageIds.push(p.enhancedFileId); images.push((await deps.fileStore.read(p.enhancedFileId, userId)).data); } }
+    const single = images.length === 1; const data = single ? images[0] : await imagesToPdf(images, { correct: false });
+    const stored = await deps.fileStore.put({ userId, name: sub.fileName, mime: single ? 'image/jpeg' : 'application/pdf', kind: single ? 'image' : 'pdf', data, ttlMs: RETENTION_MS });
+    await ensureLedger(userId, examId).catch(() => undefined);
+    await mutate(userId, examId, (e) => {
+      const x = e.submissions.find((y) => y.id === sub.id); if (!x?.scan) return; const q = x.scan.pages.find((y) => y.n === page)!;
+      x.fileId = stored.id; x.mime = single ? 'image/jpeg' : 'application/pdf'; x.sha256 = sha256(data); x.scan.pages.forEach((y, i) => { y.enhancedFileId = pageIds[i]; });
+      Object.assign(q, { mode: r.mode, photoState: r.state, width: r.width, height: r.height, issues: r.quality.issues.map((i) => i.code), corners: r.cornersFrac ?? q.corners, at: now() }); if (o.rotate !== undefined) q.rotation = r.rotation;
+      // Different pixels: the next reading starts from this page. With no marks yet the old reading is dropped; with marks the positions stay valid (same shape).
+      if (!e.results[x.id]?.questions.length) { delete x.documentId; delete x.reading; delete x.ledgered; e.pages = (e.pages ?? []).filter((p) => p.submissionId !== x.id); }
+      e.resultRevision++; audit(e, { actor: userId, type: 'enhance', submissionId: x.id, candidateId: x.candidateId, after: { page, mode: r.mode, state: r.state } } as never);
+    });
+    pageCache.delete(`${sub.fileId}:${page}`);
+    return { jpeg: await sharp(r.enhanced).resize({ width: 2200, height: 2200, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer(), registrationNumber: sub.candidateId, page, mode: r.mode, photoState: r.state, applied: r.applied, issues: r.quality.issues.map((i) => ({ code: i.code, severity: i.severity, message: i.message })), shapeChanged: false, readingReset: !res?.questions.length };
+  }
 
   // ── Reading supplied by the AI app, with positions from Makdive ────────────────────────────────────────────────────────────────────────────────
   /** The page as the AI app sees it (upright), with every row of writing outlined and numbered. Makdive found the rows from the ink, so their boxes are exact. */
@@ -2374,7 +2410,7 @@ export function createExamService(deps: ExamDeps) {
     createExam, load, mutate, stopMarking, setSchemeJson, confirmScheme, editSchemeQuestion, submitSchemeDocuments, addSubmissions, startMarking,
     summaries, overrideMark, confirmResults, correctTranscription, remarkQuestions, requestRemark, generateArtifacts, requestExport, artifacts, artifactRefs, candidateView, progress,
     latestScheme, confirmedScheme, findSub, findQuestion,
-    pageLines, submitPageReading, commonMistakesOf, consistencyOf, setNotifications, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
+    reEnhancePage, pageLines, submitPageReading, commonMistakesOf, consistencyOf, setNotifications, examDetails, updateExam, validateSchemeOf, scriptDetails, detectDuplicates, reorderScriptPages, documentLinks, enhancedPage, checkScript, approvalHistory, auditReport, processingErrors, recordIntegrity, cancelMarking, explainAnnotations, detectRegions, placeAnnotations, previewAnnotatedPage, recordHumanMarks, accuracy, accuracyAcrossExams, correctionMemory, forgetCorrections, previewMerge, mergeScripts, undoMerge, listMerges, autoGroup, workflowReport, markAll,
     listExams, reviewList, reviewCandidate, pageImage, evidenceCrop, setLayout, addPen, removePen, release, draftScheme,
   };
 }

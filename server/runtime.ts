@@ -32,6 +32,7 @@ import type { CorrectionRecord } from './services/exams/corrections.js';
 import type { SkillRecord, RequestRecord } from './services/mcp/skillTools.js';
 import { createScanService, type ScanSession } from './services/scan/sessions.js';
 import { processPage } from './services/scan/process.js';
+import sharp from 'sharp';
 import { imagesToPdf } from './services/exams/inputs.js';
 import { renderPdfPages } from './services/ai/files/pdfPages.js';
 import { extractText } from './services/ai/files/extract.js';
@@ -113,6 +114,7 @@ export const visualDeps = {
   allowed: async (u: string, examId: string) => { const e = await examStore.get(examId, u); if (!e) throw Object.assign(new Error('No such examination.'), { status: 404 }); if (e.archivedAt) throw Object.assign(new Error('This examination is archived and read-only.'), { status: 409 }); if (!e.externalAi?.enabled) throw Object.assign(new Error('Marking with your own AI is not switched on for this examination. Ask the lecturer to switch it on in Makdive (Connect).'), { status: 403 }); },
   regions: (u: string, e: string, r: string, p: number) => examService.detectRegions(u, e, r, p), annotate: (u: string, e: string, r: string, i: { annotations?: unknown[]; remove?: string[]; dryRun?: boolean }) => examService.placeAnnotations(u, e, r, i as never),
   preview: (u: string, e: string, r: string, p: number) => examService.previewAnnotatedPage(u, e, r, p) as never, explain: (u: string, e: string, r?: string) => examService.explainAnnotations(u, e, r),
+  enhance: (u: string, e: string, r: string, p: number, o: { mode?: string; rotate?: number; corners?: unknown }) => examService.reEnhancePage(u, e, r, p, o as never) as never,
   lines: (u: string, e: string, r: string, p: number) => examService.pageLines(u, e, r, p) as never, readPage: (u: string, e: string, r: string, p: number, i: { lines: Array<{ id: string; text: string; latex?: string; question?: string; crossedOut?: boolean; unclear?: boolean }>; pageNote?: string }) => examService.submitPageReading(u, e, r, p, i),
 };
 /** SmartScan: scripts being photographed, kept on the server from the first page so nothing is lost if a phone drops off or a page is refreshed (unsaved scans kept seven days). */
@@ -180,6 +182,7 @@ const scanPdf = async (data: Buffer) => {
 };
 export const externalMarking = createExternalMarking({
   scanAttachment, scanPdf,
+  originalImage: async (u, fileId, originalPage) => { const f = await fileStore.read(fileId, u); if (f.meta.mime === 'application/pdf') { const r = await renderPdfPages(f.data, { pages: [originalPage ?? 1], maxPages: 1, maxSide: 2200, scale: 3 }); if (!r.pages[0]) throw new Error('no such page'); return r.pages[0]; } return sharp(f.data, { limitInputPixels: 120_000_000 }).rotate().flatten({ background: '#ffffff' }).resize({ width: 2200, height: 2200, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer(); },
   store: examStore, documents: documentService,
   pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),
   requestExport: async (u, e) => { const r = await examService.requestExport(u, e); return { fresh: r.fresh }; },

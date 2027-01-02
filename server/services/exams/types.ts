@@ -245,7 +245,7 @@ export interface AuditEvent {
   revision: number;
   at: string;
   actor: string;
-  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore' | 'merge' | 'unmerge' | 'exam_update' | 'reorder' | 'reading';
+  type: 'marked' | 'remarked' | 'override' | 'transcription_correction' | 'confirm' | 'scheme_version' | 'scheme_confirmed' | 'submission_added' | 'export' | 'layout' | 'release' | 'archive' | 'restore' | 'merge' | 'unmerge' | 'exam_update' | 'reorder' | 'reading' | 'enhance';
   submissionId?: string;
   candidateId?: string;
   questionId?: string;

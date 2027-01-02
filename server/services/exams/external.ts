@@ -62,6 +62,8 @@ export interface ExternalDeps {
   /** True when a stored file can be read back (used to prove a paper was really saved). */
   fileExists?: (userId: string, fileId: string) => Promise<boolean>;
   /** Scans a photo attached in the chat (finds the sheet, straightens, enhances, checks quality). Null when it cannot be scanned; the photo is then saved as it is. */
+  /** The untouched photo (or the page of the PDF as sent) as an upright picture, for the AI app to compare with the scanned page. */
+  originalImage?: (userId: string, fileId: string, originalPage?: number) => Promise<Buffer>;
   scanAttachment?: (data: Buffer, mime: string) => Promise<ScannedAttachment | null>;
   /** The same for a PDF made of page photos (no typed text): every page is scanned and the PDF rebuilt from the scanned pages. Null when the PDF is typed, too long, or cannot be scanned. */
   scanPdf?: (data: Buffer) => Promise<(ScannedAttachment & { pages: Array<{ mode: string; photoState: string; width: number; height: number; issues: Array<{ code: string; severity: string; message: string }>; corners?: unknown }> }) | null>;
@@ -444,17 +446,21 @@ export function createExternalMarking(deps: ExternalDeps) {
   }
 
   /** One page of one script as an image, for AI apps that read handwriting themselves. Registration number only. */
-  async function scriptPage(userId: string, examId: string, registrationNumber: string, page: number) {
+  async function scriptPage(userId: string, examId: string, registrationNumber: string, page: number, which: 'scanned' | 'original' = 'scanned') {
     const e = await load(userId, examId); requireConsent(e);
     const sub = e.submissions.find((s) => s.candidateId.toLowerCase() === registrationNumber.toLowerCase());
     if (!sub) return fail('UNKNOWN_SCRIPT', `No script with registration number "${registrationNumber}".`);
     if (!deps.pageImage) return fail('PAGES_UNAVAILABLE', 'Page images are not available on this server.');
     if (!Number.isInteger(page) || page < 1 || page > sub.pages) return fail('UNKNOWN_PAGE', `This script has ${sub.pages} page(s).`);
-    const jpg = await deps.pageImage(userId, e.id, sub.id, page).catch(() => fail('PAGE_FAILED', 'This page could not be read.'));
+    const sp = sub.scan?.pages.find((p) => p.n === page);
+    if (which === 'original' && !sp) return fail('NO_ORIGINAL_PHOTO', 'This script was not scanned from a photo, so the page you already have is the original.');
+    const jpg = which === 'original' && sp && deps.originalImage ? await deps.originalImage(userId, sp.originalFileId, sp.originalPage).catch(() => fail('PAGE_FAILED', 'The original photo could not be opened.')) : await deps.pageImage(userId, e.id, sub.id, page).catch(() => fail('PAGE_FAILED', 'This page could not be read.'));
     if (jpg.length > 3_000_000) fail('PAGE_TOO_LARGE', 'This page image is too large to send.');
     const m = await sharp(jpg).metadata().catch(() => ({} as { width?: number; height?: number })); const doc = sub.documentId ? await deps.documents.get(userId, sub.documentId).catch(() => null) : null; const pg = doc?.result.pages.find((x) => x.page === page);
     const info = {
       registrationNumber: sub.candidateId, scriptId: sub.id, page, totalPages: sub.pages, pageId: `${sub.id.slice(0, 8)}-${sub.sha256.slice(0, 8)}-p${page}`,
+      version: which === 'original' ? 'THE ORIGINAL PHOTO as sent: not cropped, straightened or enhanced. Positions from the tools do NOT apply to this picture.' : sp ? `The scanned page (cropped, straightened, enhanced in ${sp.mode} mode). The original photo is kept: ask for it with version: original if something is hard to read.` : 'The page as sent.',
+      ...(sp ? { scan: { mode: sp.mode, state: sp.photoState, warnings: sp.issues, canEnhance: !sub.scan!.pages.some((p) => p.originalPage) } } : {}),
       image: { width: m.width ?? null, height: m.height ?? null, mime: 'image/jpeg', orientation: 'upright', rotation: 'The scan\u2019s own rotation (photo orientation or PDF page rotation) is already applied. The image is not deskewed or cropped.' },
       pageSkewDegreesMeasured: pg ? pg.deskewDegrees : null, readByMakdive: !!doc, readingSource: pg?.source ?? null,
       coordinateSystem: 'Positions are fractions 0 to 1 of THIS image; origin (0,0) is the top-left corner; x grows right, y grows down. Use makdive_detect_regions for the position of each line and free space.',
