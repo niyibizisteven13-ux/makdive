@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { authFetch } from '../utils/authFetch';
+import { useApi } from '../live/cache';
 import AppShell, { Ic } from '../components/AppShell';
 import type { User } from '../auth/authService';
 import { attentionOf, hardestQuestion, summarizePercents, totalsOf, type ExamRow } from './dashboardMath';
@@ -38,22 +39,13 @@ function Ring({ done, total }: { done: number; total: number }) {
 }
 
 export default function DashboardPage({ user }: { user?: User | null }) {
-  const [exams, setExams] = useState<ExamRow[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [papers, setPapers] = useState<Paper[] | null>(null);
-  const [needProfile, setNeedProfile] = useState(false);
-  const [nbs, setNbs] = useState<NbRow[] | null>(null);
+  // Each panel shows its last data at once and refreshes quietly; live updates refresh it when an upload, mark or progress change arrives.
+  const ex = useApi<{ exams: ExamRow[] }>('/api/exams'); const acct = useApi<{ profileComplete?: boolean }>('/api/account'); const rec = useApi<{ papers: Paper[] }>('/api/records/recent?limit=8'); const nb = useApi<{ notebooks: NbRow[] }>('/api/notebooks');
+  const exams: ExamRow[] | null = ex.data ? (ex.data.exams ?? []) : ex.error ? [] : null; const failed = ex.error; const papers: Paper[] | null = rec.data ? (rec.data.papers ?? []) : rec.error ? [] : null;
+  const needProfile = !!acct.data && !acct.data.profileComplete; const nbs: NbRow[] | null = nb.data ? (nb.data.notebooks ?? []) : nb.error ? [] : null;
   const [pick, setPick] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats | null | 'loading'>(null);
-
-  const load = useCallback(() => {
-    setFailed(false);
-    authFetch('/api/exams').then(async (r) => { if (!r.ok) throw new Error(); const j = await r.json(); setExams(j.exams ?? []); }).catch(() => { setExams([]); setFailed(true); });
-    authFetch('/api/account').then(async (r) => (r.ok ? r.json() : null)).then((j) => setNeedProfile(!!j && !j.profileComplete)).catch(() => undefined);
-    authFetch('/api/records/recent?limit=8').then(async (r) => (r.ok ? r.json() : null)).then((j) => setPapers(j?.papers ?? [])).catch(() => setPapers([]));
-    authFetch('/api/notebooks').then(async (r) => (r.ok ? r.json() : null)).then((j) => setNbs(j?.notebooks ?? [])).catch(() => setNbs([]));
-  }, []);
-  useEffect(load, [load]);
+  const load = useCallback(() => { ex.reload(); rec.reload(); nb.reload(); }, [ex.reload, rec.reload, nb.reload]);
 
   const withMarks = useMemo(() => (exams ?? []).filter((e) => e.marked > 0), [exams]);
   useEffect(() => { if (!pick && withMarks.length) setPick(withMarks[0].examId); }, [withMarks, pick]);

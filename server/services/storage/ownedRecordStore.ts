@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { CryptoError, decrypt, encrypt, isEncrypted, rewrap, type Keyring } from '../security/crypto.js';
+import { keyring } from '../security/config.js';
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -15,9 +17,15 @@ export class OwnedRecordStore<T extends OwnedRecord> {
   /** Called after every successful write (create, put, update). Lets other parts react to a change without polling. Never throws into the writer. */
   onWrite?: (rec: T) => void;
 
-  constructor(dir: string, private ttlMs = 90 * 24 * 60 * 60 * 1000) {
-    this.dir = path.resolve(dir);
+  private ring: () => Keyring;
+  constructor(dir: string, private ttlMs = 90 * 24 * 60 * 60 * 1000, ring?: () => Keyring) {
+    this.dir = path.resolve(dir); this.ring = ring ?? keyring;
   }
+
+  /** Every record is encrypted at rest when a master key is configured (names, marks, everything); plain records from before are still read, and sealed by security:encrypt. */
+  private sealRec(id: string, json: string): Buffer { const r = this.ring(); return r.current ? encrypt(Buffer.from(json), r, `record:${id}`) : Buffer.from(json); }
+  private parseRec<R = T>(id: string, raw: Buffer): R { return JSON.parse((isEncrypted(raw) ? decrypt(raw, this.ring(), `record:${id}`) : raw).toString('utf8')) as R; }
+  private async readRec<R = T>(id: string): Promise<R> { return this.parseRec<R>(id, await fs.readFile(this.file(id))); }
 
   private file(id: string) {
     if (!ID_RE.test(id)) throw new Error('invalid id');
@@ -28,7 +36,7 @@ export class OwnedRecordStore<T extends OwnedRecord> {
     await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
     const f = this.file(rec.id);
     const tmp = `${f}.${randomUUID()}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(rec), { mode: 0o600 });
+    await fs.writeFile(tmp, this.sealRec(rec.id, JSON.stringify(rec)), { mode: 0o600 });
     await fs.rename(tmp, f);
     try { this.onWrite?.(rec); } catch { /* a listener must never break a save */ }
   }
@@ -48,11 +56,11 @@ export class OwnedRecordStore<T extends OwnedRecord> {
     if (!ID_RE.test(id)) throw new Error('invalid id');
     let createdAt = new Date().toISOString();
     try {
-      const existing = JSON.parse(await fs.readFile(this.file(id), 'utf8')) as T;
+      const existing = await this.readRec(id);
       if (existing.ownerId !== ownerId) throw new Error('record belongs to another user');
       createdAt = existing.createdAt;
     } catch (e) {
-      if ((e as Error).message === 'record belongs to another user') throw e;
+      if ((e as Error).message === 'record belongs to another user' || e instanceof CryptoError) throw e;
     }
     const now = new Date();
     const rec = { ...data, id, ownerId, createdAt, updatedAt: now.toISOString(), expiresAt: new Date(now.getTime() + this.ttlMs).toISOString() } as T;
@@ -63,10 +71,11 @@ export class OwnedRecordStore<T extends OwnedRecord> {
   async get(id: string, ownerId: string): Promise<T | null> {
     if (!ID_RE.test(id)) return null;
     try {
-      const rec = JSON.parse(await fs.readFile(this.file(id), 'utf8')) as T;
+      const rec = await this.readRec(id);
       if (rec.ownerId !== ownerId || Date.parse(rec.expiresAt) < Date.now()) return null;
       return rec;
-    } catch {
+    } catch (e) {
+      if (e instanceof CryptoError) throw e; // a record that fails its integrity check is not "missing": it was altered or its key is gone, and must not pass silently
       return null;
     }
   }
@@ -110,7 +119,7 @@ export class OwnedRecordStore<T extends OwnedRecord> {
    */
   async getUnscoped(id: string): Promise<T | null> {
     if (!ID_RE.test(id)) return null;
-    try { const rec = JSON.parse(await fs.readFile(this.file(id), 'utf8')) as T; return Date.parse(rec.expiresAt) >= Date.now() ? rec : null; } catch { return null; }
+    try { const rec = await this.readRec(id); return Date.parse(rec.expiresAt) >= Date.now() ? rec : null; } catch (e) { if (e instanceof CryptoError) throw e; return null; }
   }
 
   async update(id: string, ownerId: string, patch: (rec: T) => T | void): Promise<T | null> {
@@ -141,11 +150,30 @@ export class OwnedRecordStore<T extends OwnedRecord> {
     const out: T[] = [];
     for (const n of names.filter((x) => x.endsWith('.json'))) {
       try {
-        const rec = JSON.parse(await fs.readFile(path.join(this.dir, n), 'utf8')) as T;
+        const rec = this.parseRec(n.slice(0, -5), await fs.readFile(path.join(this.dir, n)));
         if (rec.ownerId === ownerId && Date.parse(rec.expiresAt) >= Date.now()) out.push(rec);
       } catch { /* skip unreadable */ }
     }
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
+  }
+
+  /** Seals plain records and re-wraps records under an older master key. Safe to run again; never changes a record's content. */
+  async secure(): Promise<{ sealed: number; rewrapped: number; already: number; failed: number }> {
+    const out = { sealed: 0, rewrapped: 0, already: 0, failed: 0 }; const r = this.ring(); if (!r.current) return out; let names: string[] = []; try { names = await fs.readdir(this.dir); } catch { return out; }
+    for (const n of names.filter((x) => x.endsWith('.json'))) {
+      const id = n.slice(0, -5); try {
+        await this.locked(id, async () => { const f = path.join(this.dir, n); const raw = await fs.readFile(f); let next: Buffer | null = null;
+          if (!isEncrypted(raw)) { JSON.parse(raw.toString('utf8')); next = encrypt(raw, r, `record:${id}`); out.sealed++; } else { next = rewrap(raw, r, `record:${id}`); if (next) out.rewrapped++; else out.already++; }
+          if (next) { const tmp = `${f}.${randomUUID()}.tmp`; await fs.writeFile(tmp, next, { mode: 0o600 }); await fs.rename(tmp, f); } });
+      } catch { out.failed++; }
+    }
+    return out;
+  }
+  /** How many records are sealed, plain or unreadable (for the Security Centre; reads file headers only). */
+  async encryptionStats(): Promise<{ encrypted: number; plain: number; total: number }> {
+    let names: string[] = []; try { names = await fs.readdir(this.dir); } catch { return { encrypted: 0, plain: 0, total: 0 }; } let encrypted = 0, plain = 0;
+    for (const n of names.filter((x) => x.endsWith('.json'))) { const fh = await fs.open(path.join(this.dir, n), 'r').catch(() => null); if (!fh) continue; try { const b = Buffer.alloc(4); await fh.read(b, 0, 4, 0); if (b.toString('latin1') === 'MKE1') encrypted++; else plain++; } finally { await fh.close(); } }
+    return { encrypted, plain, total: encrypted + plain };
   }
 
   async purgeExpired(): Promise<number> {
@@ -154,7 +182,7 @@ export class OwnedRecordStore<T extends OwnedRecord> {
     try { names = await fs.readdir(this.dir); } catch { return 0; }
     for (const n of names.filter((x) => x.endsWith('.json'))) {
       try {
-        const rec = JSON.parse(await fs.readFile(path.join(this.dir, n), 'utf8')) as OwnedRecord;
+        const rec = this.parseRec<OwnedRecord>(n.slice(0, -5), await fs.readFile(path.join(this.dir, n)));
         if (Date.parse(rec.expiresAt) < Date.now()) { await fs.rm(path.join(this.dir, n), { force: true }); removed++; }
       } catch { /* skip unreadable */ }
     }
