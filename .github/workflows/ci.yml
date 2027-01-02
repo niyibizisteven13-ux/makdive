@@ -26,3 +26,28 @@ jobs:
           DATABASE_URL: postgresql://x:y@localhost:5432/z
       - name: Production build
         run: npm run build
+
+  # Deploys to the server after the checks pass, on pushes to main only. It does nothing until the three secrets below are saved in
+  # the repository settings. The deploy key is meant to be restricted on the server so it can run only the deploy script (see docs/DEPLOY.md).
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Deploy over SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_KNOWN_HOSTS" ]; then echo "Deploy secrets are not set: skipping deploy."; exit 0; fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The key's forced command runs /root/deploy-makdive.sh; its output comes back here.
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes -o ServerAliveInterval=30 "root@$DEPLOY_HOST" | tee deploy.log
+          grep -q DEPLOY_OK deploy.log
+          rm -f ~/.ssh/deploy_key
