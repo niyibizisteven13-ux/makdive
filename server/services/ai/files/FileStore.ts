@@ -4,7 +4,10 @@ import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/pro
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import type { AttachmentKind, AttachmentRef, StoredFileMeta } from '../types.js';
+import { decrypt, encrypt, isEncrypted, rewrap, type Keyring } from '../../security/crypto.js';
+import { keyring } from '../../security/config.js';
 
 export interface FileStoreOptions {
   /** Directory for generated files (use a persistent volume in production). */
@@ -15,6 +18,8 @@ export interface FileStoreOptions {
   urlPrefix?: string;
   defaultTtlMs?: number;
   maxFileBytes?: number;
+  /** Where master keys come from (default: MAKDIVE_MASTER_KEYS). With a current key, everything written is encrypted at rest, content and metadata alike. */
+  keyring?: () => Keyring;
 }
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -35,6 +40,7 @@ export class FileStore {
   private readonly urlPrefix: string;
   private readonly ttl: number;
   readonly maxFileBytes: number;
+  private readonly ring: () => Keyring;
 
   constructor(opts: FileStoreOptions) {
     if (!opts.secret || opts.secret.length < 16) throw new Error('FileStore: secret must be at least 16 characters.');
@@ -43,7 +49,15 @@ export class FileStore {
     this.urlPrefix = (opts.urlPrefix ?? '/api/files').replace(/\/$/, '');
     this.ttl = opts.defaultTtlMs ?? 24 * 60 * 60 * 1000;
     this.maxFileBytes = opts.maxFileBytes ?? 25 * 1024 * 1024;
+    this.ring = opts.keyring ?? keyring;
   }
+
+  /** Content and metadata are sealed together with the file's id as associated data. Files written before encryption was switched on are plain and still read (see security:encrypt). */
+  private seal(id: string, kind: 'data' | 'meta', plain: Buffer): Buffer { const r = this.ring(); return r.current ? encrypt(plain, r, `file:${id}:${kind}`) : plain; }
+  private unseal(id: string, kind: 'data' | 'meta', stored: Buffer): Buffer { return isEncrypted(stored) ? decrypt(stored, this.ring(), `file:${id}:${kind}`) : stored; }
+  private async readData(id: string): Promise<Buffer> { try { return this.unseal(id, 'data', await readFile(this.filePath(id))); } catch (e) { if ((e as { code?: string }).code === 'ENOENT') throw new FileStoreError('not_found'); throw e; } }
+  private async readMeta(id: string): Promise<StoredFileMeta> { let raw: Buffer; try { raw = await readFile(this.filePath(id) + '.json'); } catch { throw new FileStoreError('not_found'); } return JSON.parse(this.unseal(id, 'meta', raw).toString('utf8')) as StoredFileMeta; }
+  private async writeMeta(id: string, meta: StoredFileMeta) { await writeFile(this.filePath(id) + '.json', this.seal(id, 'meta', Buffer.from(JSON.stringify(meta))), { mode: 0o600 }); }
 
   private filePath(id: string) {
     if (!ID_RE.test(id)) throw new FileStoreError('not_found');
@@ -75,8 +89,8 @@ export class FileStore {
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + (input.ttlMs ?? this.ttl)).toISOString(),
     };
-    await writeFile(this.filePath(id), data, { mode: 0o600 });
-    await writeFile(this.filePath(id) + '.json', JSON.stringify(meta), { mode: 0o600 });
+    await writeFile(this.filePath(id), this.seal(id, 'data', data), { mode: 0o600 });
+    await this.writeMeta(id, meta);
     return meta;
   }
 
@@ -103,7 +117,9 @@ export class FileStore {
       id, userId: input.userId, name: input.name, mime: input.mime, size, kind: input.kind, sha256: hash.digest('hex'),
       createdAt: new Date(now).toISOString(), expiresAt: new Date(now + (input.ttlMs ?? this.ttl)).toISOString(),
     };
-    await writeFile(this.filePath(id) + '.json', JSON.stringify(meta), { mode: 0o600 });
+    // The streamed copy is plain for a moment; with encryption on it is sealed in place straight away (this path holds the file in memory once).
+    if (this.ring().current) await writeFile(this.filePath(id), this.seal(id, 'data', await readFile(this.filePath(id))), { mode: 0o600 });
+    await this.writeMeta(id, meta);
     return meta;
   }
 
@@ -111,21 +127,16 @@ export class FileStore {
   async openStream(id: string, userId: string, range?: { start: number; end: number }): Promise<{ meta: StoredFileMeta; stream: NodeJS.ReadableStream }> {
     const meta = await this.meta(id);
     if (meta.userId !== userId) throw new FileStoreError('forbidden');
-    return { meta, stream: createReadStream(this.filePath(id), range) };
+    const stored = await readFile(this.filePath(id)).catch(() => { throw new FileStoreError('not_found'); });
+    if (!isEncrypted(stored)) return { meta, stream: createReadStream(this.filePath(id), range) };
+    const plain = this.unseal(id, 'data', stored); return { meta, stream: Readable.from(range ? plain.subarray(range.start, range.end + 1) : plain) };
   }
 
   /** Reads at most `length` bytes from `start` (bounded previews of large files). */
   async readRange(id: string, userId: string, start: number, length: number): Promise<{ meta: StoredFileMeta; data: Buffer }> {
     const meta = await this.meta(id);
     if (meta.userId !== userId) throw new FileStoreError('forbidden');
-    const fh = await open(this.filePath(id), 'r');
-    try {
-      const buf = Buffer.alloc(Math.max(0, Math.min(length, meta.size - start)));
-      const { bytesRead } = await fh.read(buf, 0, buf.length, start);
-      return { meta, data: buf.subarray(0, bytesRead) };
-    } finally {
-      await fh.close();
-    }
+    const all = await this.readData(id); return { meta, data: all.subarray(start, start + Math.max(0, Math.min(length, meta.size - start))) };
   }
 
   /** Copies a stored file to a local temp path for parsers that need a file (still streamed). */
@@ -136,13 +147,7 @@ export class FileStore {
   }
 
   async meta(id: string): Promise<StoredFileMeta> {
-    let raw: string;
-    try {
-      raw = await readFile(this.filePath(id) + '.json', 'utf8');
-    } catch {
-      throw new FileStoreError('not_found');
-    }
-    const meta = JSON.parse(raw) as StoredFileMeta;
+    const meta = await this.readMeta(id);
     if (Date.parse(meta.expiresAt) < Date.now()) throw new FileStoreError('expired');
     return meta;
   }
@@ -151,14 +156,14 @@ export class FileStore {
   async read(id: string, userId: string): Promise<{ meta: StoredFileMeta; data: Buffer }> {
     const meta = await this.meta(id);
     if (meta.userId !== userId) throw new FileStoreError('forbidden');
-    return { meta, data: await readFile(this.filePath(id)) };
+    return { meta, data: await this.readData(id) };
   }
 
   /** Read after verifying a signed URL (no session needed, e.g. a plain <a href> download). */
   async readSigned(id: string, exp: string, sig: string): Promise<{ meta: StoredFileMeta; data: Buffer }> {
     if (!this.verify(id, exp, sig)) throw new FileStoreError('bad_signature');
     const meta = await this.meta(id);
-    return { meta, data: await readFile(this.filePath(id)) };
+    return { meta, data: await this.readData(id) };
   }
 
   private sign(id: string, exp: number): string {
@@ -206,6 +211,28 @@ export class FileStore {
     }
   }
 
+  /** Seals plain files and re-wraps files under an older master key, content and metadata both. Safe to repeat; never changes what a file contains. */
+  async secure(): Promise<{ sealed: number; rewrapped: number; already: number; failed: number }> {
+    const out = { sealed: 0, rewrapped: 0, already: 0, failed: 0 }; const r = this.ring(); if (!r.current) return out; let names: string[] = []; try { names = await readdir(this.dir); } catch { return out; }
+    for (const n of names.filter((x) => x.endsWith('.json'))) {
+      const id = n.slice(0, -5); if (!ID_RE.test(id)) continue;
+      try {
+        for (const kind of ['data', 'meta'] as const) {
+          const f = kind === 'data' ? this.filePath(id) : this.filePath(id) + '.json'; const raw = await readFile(f); let next: Buffer | null;
+          if (!isEncrypted(raw)) { next = encrypt(raw, r, `file:${id}:${kind}`); if (kind === 'data') out.sealed++; } else { next = rewrap(raw, r, `file:${id}:${kind}`); if (kind === 'data') { if (next) out.rewrapped++; else out.already++; } }
+          if (next) { const tmp = `${f}.${randomUUID()}.tmp`; await writeFile(tmp, next, { mode: 0o600 }); await (await import('node:fs/promises')).rename(tmp, f); }
+        }
+      } catch { out.failed++; }
+    }
+    return out;
+  }
+  /** How many stored files are sealed or plain, from their first bytes only. */
+  async encryptionStats(): Promise<{ encrypted: number; plain: number; total: number }> {
+    let names: string[] = []; try { names = await readdir(this.dir); } catch { return { encrypted: 0, plain: 0, total: 0 }; } let encrypted = 0, plain = 0;
+    for (const n of names.filter((x) => x.endsWith('.json') && ID_RE.test(x.slice(0, -5)))) { const fh = await open(path.join(this.dir, n.slice(0, -5)), 'r').catch(() => null); if (!fh) continue; try { const b = Buffer.alloc(4); await fh.read(b, 0, 4, 0); if (b.toString('latin1') === 'MKE1') encrypted++; else plain++; } finally { await fh.close(); } }
+    return { encrypted, plain, total: encrypted + plain };
+  }
+
   async delete(id: string, userId: string): Promise<void> {
     const meta = await this.meta(id).catch(() => null);
     if (meta && meta.userId !== userId) throw new FileStoreError('forbidden');
@@ -226,7 +253,7 @@ export class FileStore {
     const failures: Error[] = [];
     for (const n of names.filter((x) => x.endsWith('.json'))) {
       try {
-        const meta = JSON.parse(await readFile(path.join(this.dir, n), 'utf8')) as StoredFileMeta;
+        const fid = n.slice(0, -5); const meta = await this.readMeta(fid);
         if (Date.parse(meta.expiresAt) < Date.now()) {
           await rm(path.join(this.dir, meta.id), { force: true });
           await rm(path.join(this.dir, n), { force: true });
