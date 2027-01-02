@@ -31,6 +31,11 @@ import { createShares, type ShareRecord } from './services/shares.js';
 import type { CorrectionRecord } from './services/exams/corrections.js';
 import type { SkillRecord, RequestRecord } from './services/mcp/skillTools.js';
 import { createScanService, type ScanSession } from './services/scan/sessions.js';
+import { processPage } from './services/scan/process.js';
+import { imagesToPdf } from './services/exams/inputs.js';
+import { renderPdfPages } from './services/ai/files/pdfPages.js';
+import { extractText } from './services/ai/files/extract.js';
+import { PDFDocument, PDFDict, PDFName, PDFRawStream } from 'pdf-lib';
 import { createPaperView } from './services/paperView.js';
 import { currentSummaries } from './services/exams/results.js';
 
@@ -157,7 +162,24 @@ export const notebooks = createNotebooks({ store: notebookStore });
 
 const publicUrl = () => (process.env.APP_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 /** Marking by the lecturer's own Claude or ChatGPT through the connector (consent per exam, proposals only). */
+/** SmartScan for a photo attached in the chat: no questions asked, no extra step. Picks Handwriting mode for faint writing, Document otherwise. */
+const scanAttachment = async (data: Buffer) => { const r = await processPage(data, { mode: 'auto' }); return { enhanced: r.enhanced, mode: r.mode, photoState: r.state, width: r.width, height: r.height, issues: r.quality.issues, corners: r.cornersFrac ?? null, note: r.note }; };
+/** A PDF made of page photos is scanned page by page too. Typed or text-layer PDFs, and long ones (a class PDF), are left exactly as sent. */
+const scanPdf = async (data: Buffer) => {
+  if (data.subarray(0, 5).toString('latin1') !== '%PDF-') return null;
+  const src = await PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false }); const total = src.getPageCount(); if (total > 15) return null;
+  // Only a PDF whose every page is a big picture (a phone scan) is scanned; drawings, forms and typed pages are left alone.
+  const bigPicture = (page: import('pdf-lib').PDFPage) => { const xo = page.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict); if (!xo) return false; return xo.keys().some((k) => { const o = xo.lookup(k); const st = o instanceof PDFRawStream ? o.dict : null; return !!st && st.get(PDFName.of('Subtype')) === PDFName.of('Image') && Number((st.lookup(PDFName.of('Width')) as { asNumber?: () => number } | undefined)?.asNumber?.() ?? 0) >= 800 && Number((st.lookup(PDFName.of('Height')) as { asNumber?: () => number } | undefined)?.asNumber?.() ?? 0) >= 800; }); };
+  if (!src.getPages().every(bigPicture)) return null;
+  const txt = await extractText({ name: 'x.pdf', mime: 'application/pdf', data }).catch(() => ({ kind: 'unsupported' as const, text: '' })); if (txt.kind === 'text' && (txt.text ?? '').replace(/--\s*\d+\s+of\s+\d+\s*--/g, '').trim().length >= 40) return null;
+  const r = await renderPdfPages(data, { maxPages: 15, maxSide: 2600, scale: 3 }); if (!r.pages.length || r.pages.length !== total) return null;
+  const done = []; for (const p of r.pages) done.push(await processPage(p, { mode: 'auto' }));
+  const pdf = await imagesToPdf(done.map((d) => d.enhanced), { correct: false });
+  const issues = done.flatMap((d, i) => d.quality.issues.map((q) => ({ ...q, message: `Page ${i + 1}: ${q.message}` })));
+  return { enhanced: pdf, mode: done[0].mode, photoState: done[0].state, width: done[0].width, height: done[0].height, issues, corners: null, note: `${done.length} page(s) scanned.`, pages: done.map((d) => ({ mode: d.mode, photoState: d.state, width: d.width, height: d.height, issues: d.quality.issues, corners: d.cornersFrac ?? null })) };
+};
 export const externalMarking = createExternalMarking({
+  scanAttachment, scanPdf,
   store: examStore, documents: documentService,
   pageImage: (u, e, ref, page) => examService.pageImage(u, e, ref, page),
   requestExport: async (u, e) => { const r = await examService.requestExport(u, e); return { fresh: r.fresh }; },

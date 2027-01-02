@@ -28,6 +28,7 @@ export class ExternalMarkError extends Error {
 }
 const fail = (code: string, message: string, details?: unknown): never => { throw new ExternalMarkError(code, message, details); };
 
+export interface ScannedAttachment { enhanced: Buffer; mode: string; photoState: string; width: number; height: number; issues: Array<{ code: string; severity: string; message: string }>; corners?: unknown; note: string }
 export interface ExternalDeps {
   store: OwnedRecordStore<ExamRecord>; documents: Pick<DocumentService, 'get'>; now?: () => string;
   /** One page of a script as a JPEG (the exam service renders it). */
@@ -60,7 +61,11 @@ export interface ExternalDeps {
   readScript?: (userId: string, examId: string, submissionId: string) => Promise<{ id: string } | null>;
   /** True when a stored file can be read back (used to prove a paper was really saved). */
   fileExists?: (userId: string, fileId: string) => Promise<boolean>;
-  addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string }>, mapping: Array<{ fileName: string; candidateId: string; candidateName?: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
+  /** Scans a photo attached in the chat (finds the sheet, straightens, enhances, checks quality). Null when it cannot be scanned; the photo is then saved as it is. */
+  scanAttachment?: (data: Buffer, mime: string) => Promise<ScannedAttachment | null>;
+  /** The same for a PDF made of page photos (no typed text): every page is scanned and the PDF rebuilt from the scanned pages. Null when the PDF is typed, too long, or cannot be scanned. */
+  scanPdf?: (data: Buffer) => Promise<(ScannedAttachment & { pages: Array<{ mode: string; photoState: string; width: number; height: number; issues: Array<{ code: string; severity: string; message: string }>; corners?: unknown }> }) | null>;
+  addScripts?: (userId: string, examId: string, files: Array<{ name: string; buffer: Buffer; mime?: string; preProcessed?: boolean; scanOf?: import('./service.js').UploadFile['scanOf'] }>, mapping: Array<{ fileName: string; candidateId: string; candidateName?: string }>) => Promise<{ accepted: Array<{ candidateId: string; identity: string; pages: number; fileName: string }>; rejected: Array<{ fileName?: string; reason?: string; code?: string }> }>;
 }
 
 export const EXTERNAL_ACTOR = 'external-ai';
@@ -359,9 +364,18 @@ export function createExternalMarking(deps: ExternalDeps) {
    * A paper the lecturer attached in the chat (ChatGPT passes the file). It is stored with the exam like any uploaded script, so the lecturer
    * sees the original in Makdive and it can be marked, annotated and kept in the student's record. Registration number only, never a name.
    */
-  async function addScriptFile(userId: string, examId: string, input: { name: string; mime: string; data: Buffer; registrationNumber?: string }) {
+  async function addScriptFile(userId: string, examId: string, input0: { name: string; mime: string; data: Buffer; registrationNumber?: string }) {
+    let input = input0;
     const e = await load(userId, examId); requireConsent(e);
     if (!deps.addScripts) return fail('UPLOAD_UNAVAILABLE', 'Adding scripts from the chat is not set up on this server.');
+    // SmartScan, automatically: a photo attached in the chat is cropped, straightened, enhanced and quality-checked before anything reads it. The photo as sent is kept.
+    let scanned: ScannedAttachment | null = null; const isPhoto = /^image\//i.test(input.mime) || /\.(jpe?g|png|webp|heic|heif)$/i.test(input.name);
+    if (isPhoto && deps.scanAttachment) scanned = await deps.scanAttachment(input.data, input.mime).catch(() => null);
+    let scannedPdf: Awaited<ReturnType<NonNullable<ExternalDeps['scanPdf']>>> = null; if (!scanned && deps.scanPdf && (/pdf/i.test(input.mime) || /\.pdf$/i.test(input.name))) scannedPdf = await deps.scanPdf(input.data).catch(() => null);
+    if (scannedPdf) scanned = scannedPdf;
+    const original = input; if (scanned) input = { ...input, data: scanned.enhanced, mime: scannedPdf ? 'application/pdf' : 'image/jpeg' };
+    const scanFlags = scanned ? { preProcessed: true, scanOf: { original: original.data, mime: scannedPdf ? 'application/pdf' : original.mime || 'image/jpeg', mode: scanned.mode, photoState: scanned.photoState, width: scanned.width, height: scanned.height, issues: scanned.issues.map((i) => i.code), corners: scanned.corners, ...(scannedPdf ? { pages: scannedPdf.pages.map((g) => ({ mode: g.mode, photoState: g.photoState, width: g.width, height: g.height, issues: g.issues.map((i) => i.code), corners: g.corners })) } : {}) } } : {};
+    const scanNote = scanned ? (() => { const warn = scanned.issues.filter((i) => i.severity === 'warn'); return { straightened: scanned.photoState === 'straightened' || scanned.photoState === 'manual', enhanced: scanned.mode, quality: warn.length ? 'check' as const : 'good' as const, warnings: warn.map((i) => ({ code: i.code, message: i.message })).slice(0, 4) }; })() : undefined;
     const idt = input.registrationNumber?.trim() ? resolveIdentity(input.registrationNumber) : null;
     if (input.registrationNumber?.trim() && !idt) return { added: 0, problem: `Could not read "${input.registrationNumber.slice(0, 40)}" as a number or a name. Give the number or the name as written on the paper.` } as never;
     // Another page of a student who already has a script here: the same identity means the same student. It is added to that script (pages after the
@@ -369,21 +383,21 @@ export function createExternalMarking(deps: ExternalDeps) {
     if (idt && deps.mergeScripts) {
       const cur = await load(userId, examId); const same = cur.submissions.find((s) => s.candidateId.toLowerCase() === idt.candidateId.toLowerCase());
       if (same && !same.fromChat) {
-        const tmp = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], []);
+        const tmp = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime, ...scanFlags }], []);
         const piece = tmp.accepted[0]; if (!piece) return { added: 0, problem: (tmp.rejected?.[0] as { reason?: string } | undefined)?.reason ?? 'The page could not be saved.' } as never;
         await deps.store.update(examId, userId, (x) => { const sub = x.submissions.find((y) => y.candidateId === piece.candidateId); if (sub) sub.via = 'ai_app'; });
         const after = await load(userId, examId); const pieceSub = after.submissions.find((s) => s.candidateId === piece.candidateId)!;
         try {
           const m = await deps.mergeScripts(userId, examId, { primary: same.id, scripts: [same.id, pieceSub.id] });
-          return { added: 1, scripts: [{ registrationNumber: m.candidateId, pages: m.pages, readFrom: 'added to the existing script' }], mergedInto: m.candidateId, note: `Added as page(s) ${same.pages + 1}-${m.pages} of ${m.candidateId}'s script (one script, ${m.pages} pages). The script is read again as a whole.` } as never;
+          return { added: 1, scripts: [{ registrationNumber: m.candidateId, pages: m.pages, readFrom: 'added to the existing script', ...(scanNote ? { scan: scanNote } : {}) }], mergedInto: m.candidateId, note: `Added as page(s) ${same.pages + 1}-${m.pages} of ${m.candidateId}'s script (one script, ${m.pages} pages). The script is read again as a whole.` } as never;
         } catch (e) {
           await deps.store.update(examId, userId, (x) => { x.submissions = x.submissions.filter((y) => y.id !== pieceSub.id); }).catch(() => undefined);
           return { added: 0, problem: `${idt.candidateId} already has a script and these pages could not be added to it: ${(e as Error).message}` } as never;
         }
       }
     }
-    const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime }], idt ? [{ fileName: input.name, candidateId: idt.candidateId, ...(idt.candidateName ? { candidateName: idt.candidateName } : {}) }] : []);
-    const added = out.accepted.map((s) => ({ registrationNumber: s.candidateId, pages: s.pages, readFrom: s.identity }));
+    const out = await deps.addScripts(userId, examId, [{ name: input.name, buffer: input.data, mime: input.mime, ...scanFlags }], idt ? [{ fileName: input.name, candidateId: idt.candidateId, ...(idt.candidateName ? { candidateName: idt.candidateName } : {}) }] : []);
+    const added = out.accepted.map((s) => ({ registrationNumber: s.candidateId, pages: s.pages, readFrom: s.identity, ...(scanNote ? { scan: scanNote } : {}) }));
     // Mark where it came from, so Makdive's own marker does not mark it a second time behind the AI app's back.
     await deps.store.update(examId, userId, (x) => { for (const a of out.accepted) { const sub = x.submissions.find((y) => y.candidateId === a.candidateId); if (sub) sub.via = 'ai_app'; } });
     // Never say "saved" unless the exam record really holds the script and its file is readable.

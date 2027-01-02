@@ -102,7 +102,7 @@ export interface Submission {
   /** Whether Makdive itself has read this script's handwriting, and if not, exactly why. Without a reading there are no positions to draw marks beside. */
   reading?: { state: 'read' | 'failed' | 'unavailable'; at: string; code?: string; message?: string };
   /** Set when the script was scanned with SmartScan: for every page, the untouched photo, the enhanced copy made from it, and the settings used. */
-  scan?: { sessionId: string; savedAt: string; by: string; pages: Array<{ n: number; originalFileId: string; enhancedFileId: string; mode: string; rotation: number; corners: unknown; photoState: string; width: number; height: number; issues: string[]; at: string }> };
+  scan?: { sessionId: string; savedAt: string; by: string; pages: Array<{ n: number; originalFileId: string; /** For a scanned PDF: the page of the original PDF this page came from. */ originalPage?: number; enhancedFileId: string; mode: string; rotation: number; corners: unknown; photoState: string; width: number; height: number; issues: string[]; at: string }> };
   /** The photo was taken at an angle and was straightened on upload; the photo as sent is kept. */
   perspective?: { note: string; originalFileId: string };
   /** The course code and test name the paper itself says it is for (read from its header). */

@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { singleFlight, withRetry, logPaper, newRequestId } from '../reliability.js';
+import { imagesToPdf } from '../exams/inputs.js';
 import { renderPdfPages } from '../ai/files/pdfPages.js';
 import { createHash } from 'node:crypto';
 import { marksCsv, marksWorkbook, fillClassList, type SheetRow, type SheetMeta } from './sheets.js';
@@ -128,8 +129,14 @@ export function createRecords(deps: RecordsDeps) {
         // anything else. Photos taken in a chat were never sent to Makdive, so those entries hold marks only.
         if (!sub.fromChat && (!files.originalId || files.originalFileId !== sub.fileId)) {
           try {
-            const f = await deps.readExamFile(userId, sub.fileId);
-            const meta = await putFile(userId, sub.fileName || f.name, f.mime, f.data);
+            // The student's own paper is what they handed in. A photo scanned by SmartScan is filed as the untouched photo (or the PDF as sent), never the enhanced copy made from it.
+            const f = await (async () => {
+              const pages = sub.scan?.pages ?? []; const ids = [...new Set(pages.map((p) => p.originalFileId))];
+              if (pages.length && ids.length === 1) { const o = await deps.readExamFile(userId, ids[0]); return { ...o, name: o.mime === 'application/pdf' ? `${sub.candidateId}.pdf` : o.name }; }
+              if (pages.length && ids.length === pages.length) { const imgs = await Promise.all(ids.map(async (id) => (await deps.readExamFile(userId, id)).data)); return { data: await imagesToPdf(imgs, { correct: false }), mime: 'application/pdf', name: `${sub.candidateId}-original-photos.pdf` }; }
+              return deps.readExamFile(userId, sub.fileId);
+            })();
+            const meta = await putFile(userId, f.name?.includes('.') ? f.name : (sub.fileName || f.name), f.mime, f.data);
             await dropFile(userId, files.originalId);
             Object.assign(files, { originalId: meta.id, originalFileId: sub.fileId, originalName: meta.name, originalMime: meta.mime });
           } catch { /* the upload may already have expired: keep what we had */ }

@@ -133,9 +133,9 @@ test('a photo taken at an angle is straightened when it is uploaded, the photo a
   const made = await ext.createExam(U, { title: 'photos' }); const ex = made.examId;
   await ext.addScriptFile(U, ex, { name: 'tilted.jpg', mime: 'image/jpeg', data: image, registrationNumber: 'REG700' }); const r2 = await ext.addScriptFile(U, ex, { name: 'flat.jpg', mime: 'image/jpeg', data: flat.image, registrationNumber: 'REG701' }); void r2;
   const e = await examStore.get(ex, U); const t = e.submissions.find((s: any) => s.fileName === 'tilted.jpg'), f = e.submissions.find((s: any) => s.fileName === 'flat.jpg'); assert.ok(t && f);
-  assert.ok(t.perspective, 'the tilted photo was straightened'); assert.match(t.perspective.note, /Straightened a photo taken at an angle/); assert.ok((await fileStore.read(t.perspective.originalFileId, U)).data.equals(image), 'the photo as sent is kept, byte for byte'); assert.ok(!(await fileStore.read(t.fileId, U)).data.equals(image), 'the stored script is the corrected page');
-  assert.equal(f.perspective, undefined, 'a photo taken square on is left alone'); assert.ok((await fileStore.read(f.fileId, U)).data.equals(flat.image));
-  const d = await call('makdive_get_script_details', { examId: ex, registrationNumber: t.candidateId }); assert.match(d.straightenedPhoto, /Straightened/); assert.equal((await call('makdive_get_script_details', { examId: ex, registrationNumber: f.candidateId })).straightenedPhoto, null);
+  assert.ok(t.scan, 'the tilted photo was scanned'); assert.equal(t.scan.pages[0].photoState, 'straightened'); assert.ok((await fileStore.read(t.scan.pages[0].originalFileId, U)).data.equals(image), 'the photo as sent is kept, byte for byte'); assert.ok(!(await fileStore.read(t.fileId, U)).data.equals(image), 'the stored script is the corrected page');
+  assert.ok(['square', 'unchanged', 'unsure'].includes(f.scan.pages[0].photoState), 'a photo taken square on is not warped'); assert.ok((await fileStore.read(f.scan.pages[0].originalFileId, U)).data.equals(flat.image), 'and its original is kept');
+  const d = await call('makdive_get_script_details', { examId: ex, registrationNumber: t.candidateId }); assert.equal(d.scannedWithSmartScan, true); assert.equal(d.scanPages, 1);
 });
 
 test('email notifications can be switched per examination from ChatGPT, and the catalogue shows no skill as not built', async () => {

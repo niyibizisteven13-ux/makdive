@@ -59,10 +59,11 @@ test('a JPG, a PNG and a PDF attached in ChatGPT are all saved, with their regis
   const regs = out.json.results.map((r: any) => r.registrationNumber).sort(); assert.deepEqual(regs, ['REG101', 'REG102', 'REG103']);
   // The originals are really in Makdive: the exam holds them and their bytes come back identical.
   const exam = await examStore.get(examId, U); assert.equal(exam.submissions.length, 3);
-  const mimes: Record<string, string> = Object.fromEntries(exam.submissions.map((s: any) => [s.candidateId, s.mime]));
+  // A photo is scanned on the way in (the script is the scanned page); the photo as attached is kept beside it, with its own type.
+  const mimes: Record<string, string> = Object.fromEntries(await Promise.all(exam.submissions.map(async (s: any) => [s.candidateId, s.scan ? (await fileStore.read(s.scan.pages[0].originalFileId, U)).meta.mime : s.mime])));
   assert.deepEqual(mimes, { REG101: 'image/jpeg', REG102: 'image/png', REG103: 'application/pdf' });
   for (const s of exam.submissions) {
-    const stored = await fileStore.read(s.fileId, U); const want = Object.values(bytes).find((b) => Buffer.compare(b, stored.data) === 0);
+    const stored = await fileStore.read(s.scan ? s.scan.pages[0].originalFileId : s.fileId, U); const want = Object.values(bytes).find((b) => Buffer.compare(b, stored.data) === 0);
     assert.ok(want, `${s.candidateId}: the stored file is byte-for-byte what ChatGPT sent`);
   }
   assert.equal(exam.submissions.find((s: any) => s.candidateId === 'REG103').pages, 2);

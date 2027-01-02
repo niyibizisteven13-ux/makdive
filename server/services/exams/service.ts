@@ -131,7 +131,7 @@ interface RemarkJobPayload { examId: string; submissionId: string; questionIds: 
 interface ExportJobPayload { examId: string; revision: number }
 interface SchemeJobPayload { examId: string; schemeFileIds: Array<{ fileId: string; name: string }>; questionPaper?: { fileId: string; name: string }; autoMark: boolean; actor: string; /** No official scheme: the AI drafts one for the teacher to confirm. */ draft?: boolean }
 
-export interface UploadFile { name: string; buffer: Buffer; mime?: string; /** Set when this file is one student's part of a class PDF. */ boundary?: import('./types.js').ScriptBoundary; /** Already cropped, straightened and enhanced (by SmartScan): do not straighten it again. */ preProcessed?: boolean }
+export interface UploadFile { name: string; buffer: Buffer; mime?: string; /** Set when this file is one student's part of a class PDF. */ boundary?: import('./types.js').ScriptBoundary; /** Already cropped, straightened and enhanced (by SmartScan): do not straighten it again. */ preProcessed?: boolean; /** The untouched photo this file was made from, with how it was scanned (SmartScan on a photo attached in a chat). Stored beside the file and listed on the script. */ scanOf?: { original: Buffer; mime: string; mode: string; photoState: string; width: number; height: number; issues: string[]; corners?: unknown; /** A PDF of page photos: one entry per page, all from the same original file. */ pages?: Array<{ mode: string; photoState: string; width: number; height: number; issues: string[]; corners?: unknown }> } }
 export interface CandidateMapping { fileName: string; candidateId: string; candidateName?: string }
 
 const CANDIDATE_IN_NAME = /(?:^|[^a-z0-9])((?:cand(?:idate)?|c|s|std|student)[-_ ]?\d{1,6}|[a-z]{1,3}\d{2,6})(?:[^a-z0-9]|$)/i;
@@ -398,7 +398,7 @@ export function createExamService(deps: ExamDeps) {
   async function scriptDetails(userId: string, examId: string, ref: string) {
     const e = await load(userId, examId); const sub = findSub(e, ref); if (!sub) throw new ExamInputError('UNKNOWN_CANDIDATE', `No script "${ref}".`, 404);
     const res = e.results[sub.id]; const p = await processing(userId, examId).then((x) => x.scripts.find((s) => s.submissionId === sub.id)).catch(() => undefined); const merge = (e.merges ?? []).find((m) => m.id === sub.mergeId);
-    return { registrationNumber: sub.candidateId, scriptId: sub.id, pages: sub.pages, state: sub.state, identityFoundBy: sub.identity, madeUpLabel: isPlaceholderSub(sub), straightenedPhoto: sub.perspective?.note ?? null, reading: sub.reading ?? null, fileName: sub.fileName, format: sub.mime, uploadedAt: sub.uploadedAt, storedInMakdive: !sub.fromChat, readByMakdive: !!sub.documentId, markedBy: sub.via === 'ai_app' ? 'the AI app' : 'Makdive', testNamedOnPaper: sub.testName ?? null,
+    return { registrationNumber: sub.candidateId, scriptId: sub.id, pages: sub.pages, state: sub.state, identityFoundBy: sub.identity, madeUpLabel: isPlaceholderSub(sub), straightenedPhoto: sub.perspective?.note ?? null, scannedWithSmartScan: !!sub.scan, scanPages: sub.scan?.pages.length ?? 0, scanWarnings: [...new Set((sub.scan?.pages ?? []).flatMap((p) => p.issues))], reading: sub.reading ?? null, fileName: sub.fileName, format: sub.mime, uploadedAt: sub.uploadedAt, storedInMakdive: !sub.fromChat, readByMakdive: !!sub.documentId, markedBy: sub.via === 'ai_app' ? 'the AI app' : 'Makdive', testNamedOnPaper: sub.testName ?? null,
       pagesRead: p?.readPages ?? null, pageCheck: p ? { status: p.check.status, issues: p.check.issues.slice(0, 8) } : null,
       mergedFrom: sub.sources?.map((s) => ({ label: s.candidateId, file: s.fileName, pages: s.pages, becamePages: s.mergedPages })) ?? null, mergeId: merge?.id ?? null, mergeExcluded: merge?.excluded ?? [],
       marks: res ? (() => { const s = summaries(e).list.find((x) => x.submissionId === sub.id); return s ? { total: s.total, maxTotal: s.maxTotal, percent: s.percent, passed: s.passed, complete: s.complete, released: isReleased(res), penMarks: (res.pen ?? []).length } : null; })() : null };
@@ -883,7 +883,7 @@ export function createExamService(deps: ExamDeps) {
         const info = await inspectFile(f);
         if (exam.submissions.reduce((sum, sub) => sum + sub.pages, 0) + accepted.reduce((sum, sub) => sum + sub.pages, 0) + info.pages > (deps.maxBatchPages ?? Number.MAX_SAFE_INTEGER)) throw new ExamInputError('BATCH_PAGE_LIMIT', 'This batch has too many pages. Start another assessment.', 413);
         if (deps.maxPages && info.pages > deps.maxPages) throw new ExamInputError('TOO_MANY_PAGES', `${f.name} has ${info.pages} pages; the limit is ${deps.maxPages}.`, 413);
-        const hash = sha256((typedOriginal ?? f).buffer);
+        const hash = sha256(f.scanOf?.original ?? (typedOriginal ?? f).buffer); // the file as sent, so two different photos that scan to the same clean page are not mistaken for one
         // A phone photo taken at an angle is straightened before anything reads it, so reading, marking and the drawn marks all share one flat page. The photo as sent is kept.
         let straightened: { original: Buffer; note: string } | null = null;
         if (!typedOriginal && !f.preProcessed && info.mime.startsWith('image/')) { const fx = await correctPerspective(f.buffer).catch(() => null); if (fx?.applied) { straightened = { original: f.buffer, note: fx.reason }; f = { ...f, buffer: fx.image, mime: 'image/jpeg' }; info.mime = 'image/jpeg'; } }
@@ -903,6 +903,7 @@ export function createExamService(deps: ExamDeps) {
           sha256: hash, pages: info.pages, uploadedAt: now(), state: 'queued', stateAt: now(), ...(f.boundary ? { boundary: f.boundary } : {}),
           ...(deps.disableScanGrading ? { scanOnly: scans.has(f) } : {}),
           ...(straightened ? { perspective: { note: straightened.note, originalFileId: (await storeUpload(userId, { ...f, buffer: straightened.original, mime: 'image/jpeg' }, 'image')).id } } : {}),
+          ...(f.scanOf ? await (async () => { const so = f.scanOf!; const originalFileId = (await storeUpload(userId, { name: f.name, buffer: so.original, mime: so.mime }, so.mime === 'application/pdf' ? 'pdf' : 'image')).id; const pgs = so.pages ?? [{ mode: so.mode, photoState: so.photoState, width: so.width, height: so.height, issues: so.issues, corners: so.corners }]; return { scan: { sessionId: 'attached', savedAt: now(), by: userId, pages: pgs.map((g, k) => ({ n: k + 1, originalFileId, ...(so.pages ? { originalPage: k + 1 } : {}), enhancedFileId: stored.id, mode: g.mode, rotation: 0, corners: g.corners ?? null, photoState: g.photoState, width: g.width, height: g.height, issues: g.issues, at: now() })) } }; })() : {}),
           ...(typedOriginal ? { typed: true, originalFileId: (await storeUpload(userId, typedOriginal, 'document')).id } : {}),
         };
         taken.add(candidateId.toLowerCase());
@@ -1876,6 +1877,9 @@ export function createExamService(deps: ExamDeps) {
       for (const k of ['documentId', 'recognitionCached', 'recognitionKey', 'activity', 'error', 'typed', 'scanOnly', 'originalFileId', 'boundary', 'ledgered', 'fromChat'] as const) delete (p as Partial<Submission>)[k];
       if (via) p.via = via; else delete p.via;
       p.sources = sources; p.mergeId = mergeId;
+      // Scanned pages keep their untouched originals through a merge: each merged page points at the scan record of the page it came from.
+      const scanPages = order.map((r, i) => { const src = cur.find((s) => s!.id === r.submissionId); const pg = src?.scan?.pages.find((q) => q.n === r.page); return pg ? { ...pg, n: i + 1 } : null; });
+      if (scanPages.length && scanPages.every(Boolean)) p.scan = { sessionId: 'attached', savedAt: now(), by: userId, pages: scanPages as NonNullable<typeof p.scan>['pages'] }; else delete p.scan;
       e.submissions = e.submissions.filter((s) => s.id === primaryId || !ids.includes(s.id));
       for (const id of ids) delete e.results[id];
       e.pages = (e.pages ?? []).filter((x) => !ids.includes(x.submissionId));
