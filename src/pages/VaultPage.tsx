@@ -8,7 +8,7 @@ import { lockVault, unlockSession, useVaultUnlocked, vaultKey } from '../vault/s
 type Keys = V.VaultKeys; interface Item { id: string; size: number; createdAt: string; wrappedKey: V.Wrapped; encMeta: string; name?: string; type?: string }
 const fmt = (n: number) => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 const MAX = 15 * 1024 * 1024;
-async function json<T>(p: string, init?: RequestInit): Promise<T> { const r = await authFetch(`/api/vault${p}`, init); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error((j as { error?: string }).error ?? 'The vault could not complete that.'); return j as T; }
+async function json<T>(p: string, init?: RequestInit): Promise<T> { const r = await authFetch(`/api/vault${p}`, init); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error((j as { error?: string }).error ?? 'The sealed archive could not complete that.'); return j as T; }
 const post = (p: string, body: unknown) => json(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 export default function VaultPage({ user }: { user?: User | null }) {
@@ -17,7 +17,7 @@ export default function VaultPage({ user }: { user?: User | null }) {
   return (
     <AppShell active="vault" user={user}>
       <style>{CSS}</style>
-      <div className="dz-top"><h1>Vault</h1></div>
+      <div className="dz-top"><h1>Sealed archive</h1></div>
       {err && <div className="dz-card" role="alert">{err}</div>}
       {!state ? <div className="dz-skel" aria-busy /> : !state.setup ? <Setup onDone={load} /> : !unlocked ? <Unlock keys={state} /> : <Files keys={state} onKeys={load} />}
     </AppShell>
@@ -38,20 +38,20 @@ function Setup({ onDone }: { onDone: () => void }) {
     <div className="dz-card vt-card">
       <Hero title="Save your recovery key" body="This is the only way back in if you forget your passphrase. Makdive does not have a copy and cannot recover it for you." />
       <div className="vt-key" aria-label="Recovery key">{rec.key}</div>
-      <div className="vt-row"><button className="dz-btn ghost" onClick={() => void navigator.clipboard?.writeText(rec.key)}>Copy</button><button className="dz-btn ghost" onClick={() => { const b = new Blob([`Makdive vault recovery key\n\n${rec.key}\n\nKeep this somewhere safe and private.\n`], { type: 'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'makdive-vault-recovery-key.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }}>Download</button></div>
+      <div className="vt-row"><button className="dz-btn ghost" onClick={() => void navigator.clipboard?.writeText(rec.key)}>Copy</button><button className="dz-btn ghost" onClick={() => { const b = new Blob([`Makdive sealed archive recovery key\n\n${rec.key}\n\nKeep this somewhere safe and private.\n`], { type: 'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'makdive-recovery-key.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }}>Download</button></div>
       <label className="vt-field">Type the first group of your key to confirm you saved it<input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={rec.key.slice(0, 8).replace(/./g, '•')} autoComplete="off" spellCheck={false} /></label>
-      <label className="vt-check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> I saved my recovery key. I understand that if I lose both it and my passphrase, my vault can never be opened.</label>
-      <button className="dz-btn" disabled={!saved || typed.trim().toLowerCase() !== rec.key.slice(0, 8)} onClick={() => { unlockSession(rec.vmk); onDone(); }}>Open my vault</button>
+      <label className="vt-check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> I saved my recovery key. I understand that if I lose both it and my passphrase, my sealed archive can never be opened.</label>
+      <button className="dz-btn" disabled={!saved || typed.trim().toLowerCase() !== rec.key.slice(0, 8)} onClick={() => { unlockSession(rec.vmk); onDone(); }}>Open my archive</button>
     </div>
   );
   return (
     <div className="dz-card vt-card">
-      <Hero title="Your private vault" body="Files you add are encrypted on this device with a key only you hold. Makdive's servers store scrambled data and cannot open it." />
+      <Hero title="Your sealed archive" body="End-to-end encrypted. Files are locked on this device with a key only you hold. Makdive stores scrambled data and no one else can open it." />
       <label className="vt-field">Passphrase<input type="password" value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" placeholder="At least 12 characters" /></label>
       <label className="vt-field">Repeat passphrase<input type="password" value={p2} onChange={(e) => setP2(e.target.value)} autoComplete="new-password" /></label>
-      <div className="vt-note"><b>Please read</b><p>If you forget your passphrase and lose the recovery key, your vault cannot be opened by anyone, including us. Vault files cannot be scanned, marked or shown to ChatGPT.</p></div>
+      <div className="vt-note"><b>Please read</b><p>If you forget your passphrase and lose the recovery key, your sealed archive cannot be opened by anyone, including us. Sealed files cannot be scanned, marked or shown to ChatGPT.</p></div>
       {err && <p className="vt-err" role="alert">{err}</p>}
-      <button className="dz-btn" disabled={busy || !p1} onClick={() => void create()}>{busy ? 'Creating your keys…' : 'Create vault'}</button>
+      <button className="dz-btn" disabled={busy || !p1} onClick={() => void create()}>{busy ? 'Creating your keys…' : 'Create sealed archive'}</button>
     </div>
   );
 }
@@ -61,7 +61,7 @@ function Unlock({ keys }: { keys: Keys }) {
   const go = async (e: React.FormEvent) => { e.preventDefault(); setBusy(true); setErr(''); try { unlockSession(useRec ? await V.unlockWithRecoveryKey(p, keys) : await V.unlockWithPassphrase(p, keys)); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); } };
   return (
     <form className="dz-card vt-card" onSubmit={go}>
-      <Hero title="Vault locked" body="Your files are encrypted. Enter your passphrase to open them on this device." />
+      <Hero title="Archive locked" body="Your files are sealed. Enter your passphrase to open them on this device." />
       <label className="vt-field">{useRec ? 'Recovery key' : 'Passphrase'}<input type={useRec ? 'text' : 'password'} value={p} onChange={(e) => setP(e.target.value)} autoFocus autoComplete="current-password" spellCheck={false} /></label>
       {err && <p className="vt-err" role="alert">{err}</p>}
       <button className="dz-btn" disabled={busy || !p}>{busy ? 'Unlocking…' : 'Unlock'}</button>
@@ -87,13 +87,13 @@ function Files({ keys, onKeys }: { keys: Keys; onKeys: () => void }) {
     const vmk = vaultKey(); if (!vmk) return; setBusy(`Decrypting ${i.name}…`); setErr('');
     try { const r = await authFetch(`/api/vault/items/${i.id}/blob`); if (!r.ok) throw new Error('Could not fetch this file.'); const plain = await V.openItem(vmk, i.id, i.wrappedKey, new Uint8Array(await r.arrayBuffer())); const url = URL.createObjectURL(new Blob([plain.slice().buffer as ArrayBuffer], { type: i.type || 'application/octet-stream' })); const a = document.createElement('a'); a.href = url; a.download = i.name ?? 'file'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000); } catch (e) { setErr((e as Error).message); } finally { setBusy(''); }
   };
-  const del = async (i: Item) => { if (!window.confirm(`Delete "${i.name}" from your vault? This cannot be undone.`)) return; try { await json(`/items/${i.id}`, { method: 'DELETE' }); void refresh(); } catch (e) { setErr((e as Error).message); } };
+  const del = async (i: Item) => { if (!window.confirm(`Delete "${i.name}" from your sealed archive? This cannot be undone.`)) return; try { await json(`/items/${i.id}`, { method: 'DELETE' }); void refresh(); } catch (e) { setErr((e as Error).message); } };
   return (
     <>
-      <div className="dz-card vt-bar"><div><b>Encrypted on this device</b><p>Only you can open these files. Makdive stores scrambled data. The vault locks itself after 10 idle minutes.</p></div><div className="vt-row"><button className="dz-btn" onClick={() => input.current?.click()}>Add files</button><button className="dz-btn ghost" onClick={() => setPw(true)}>Passphrase</button><button className="dz-btn ghost" onClick={lockVault}>Lock</button></div></div>
+      <div className="dz-card vt-bar"><div><b>End-to-end encrypted</b><p>Only you can open these files. Makdive stores scrambled data. The archive locks itself after 10 idle minutes.</p></div><div className="vt-row"><button className="dz-btn" onClick={() => input.current?.click()}>Add files</button><button className="dz-btn ghost" onClick={() => setPw(true)}>Passphrase</button><button className="dz-btn ghost" onClick={lockVault}>Lock</button></div></div>
       <input ref={input} type="file" multiple hidden onChange={(e) => void add(e.target.files)} />
       {busy && <p className="vt-busy" role="status">{busy}</p>}{err && <p className="vt-err" role="alert">{err}</p>}
-      <div className="dz-card vt-list">{items === null ? <div className="dz-skel" aria-busy /> : items.length === 0 ? <p className="vt-empty">Nothing here yet. Files you add are encrypted before they leave this device.</p> : items.map((i) => (
+      <div className="dz-card vt-list">{items === null ? <div className="dz-skel" aria-busy /> : items.length === 0 ? <p className="vt-empty">Nothing here yet. Files you add are sealed before they leave this device.</p> : items.map((i) => (
         <div className="vt-item" key={i.id}><div className="vt-ico" aria-hidden>🔒</div><div className="vt-meta"><b>{i.name}</b><span>{fmt(i.size)} · {new Date(i.createdAt).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div><button className="dz-btn ghost" onClick={() => void open(i)}>Download</button><button className="vt-link" onClick={() => void del(i)}>Delete</button></div>))}</div>
       {pw && <ChangePass keys={keys} onClose={() => { setPw(false); onKeys(); }} />}
     </>

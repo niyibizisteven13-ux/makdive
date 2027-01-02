@@ -10,7 +10,7 @@ const loaders = {
   newExam: () => import('./pages/NewExamPage'), records: () => import('./pages/RecordsPage'), archive: () => import('./pages/ArchivePage'), vault: () => import('./pages/VaultPage'), account: () => import('./pages/AccountPage'), processing: () => import('./pages/ProcessingPage'),
 };
 registerRoute(/^\/dashboard/, loaders.dash); registerRoute(/^\/exams\/[^/]+\/processing/, loaders.processing); registerRoute(/^\/exams\/new/, loaders.newExam); registerRoute(/^\/exams/, loaders.exams); registerRoute(/^\/records/, loaders.records);
-registerRoute(/^\/archive/, loaders.archive); registerRoute(/^\/vault/, loaders.vault); registerRoute(/^\/account/, loaders.account); registerRoute(/^\/notebooks/, loaders.nb); registerRoute(/^\/connect/, loaders.connect);
+registerRoute(/^\/archive/, loaders.archive); registerRoute(/^\/sealed/, loaders.vault); registerRoute(/^\/account/, loaders.account); registerRoute(/^\/notebooks/, loaders.nb); registerRoute(/^\/connect/, loaders.connect);
 const ConnectSignIn = lazyPage(() => import('./pages/ConnectSignIn'));
 const DashboardPage = lazyPage(loaders.dash);
 const ExamReviewPage = lazyPage(loaders.exams);
@@ -51,7 +51,7 @@ function App() {
   if (status === 'authenticated') {
     if (/^\/exams\/[^/]+\/processing\/?$/.test(path)) { active = 'exams'; page = <ProcessingPage user={user} />; }
     else if (/^\/records(\/|$)/.test(path)) { active = 'records'; page = <RecordsPage user={user} />; }
-    else if (/^\/vault\/?$/.test(path)) { active = 'vault'; page = <VaultPage user={user} />; }
+    else if (/^\/sealed\/?$/.test(path)) { active = 'vault'; page = <VaultPage user={user} />; }
     else if (/^\/archive\/?$/.test(path)) { active = 'archive'; page = <ArchivePage user={user} />; }
     else if (/^\/account\/?$/.test(path)) { active = 'account'; page = <AccountPage user={user} />; }
     else if (/^\/(dashboard)?\/?$/.test(path) || !/^\/(exams|notebooks|connect|connect-claude|login|signup)(\/|$)/.test(path)) { active = 'dash'; page = <DashboardPage user={user} />; }

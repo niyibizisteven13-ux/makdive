@@ -26,7 +26,7 @@ export const NAV: Array<{ k: string; label: string; href: string; icon: keyof ty
   { k: 'dash', label: 'Dashboard', href: '/dashboard', icon: 'grid' },
   { k: 'exams', label: 'Exams', href: '/exams', icon: 'file' },
   { k: 'records', label: 'Records', href: '/records', icon: 'users' },
-  { k: 'vault', label: 'Vault', href: '/vault', icon: 'lock', tab: false },
+  { k: 'vault', label: 'Sealed archive', href: '/sealed', icon: 'lock', tab: false },
   { k: 'archive', label: 'Archive', href: '/archive', icon: 'archive', tab: false },
   { k: 'nb', label: 'Notebooks', href: '/notebooks', icon: 'book' },
   { k: 'connect', label: 'Connect', href: '/connect', icon: 'plug' },
