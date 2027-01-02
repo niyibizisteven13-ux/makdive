@@ -66,6 +66,7 @@ const CSS = `
 .sn-pill svg{flex:none}.sn-pill:hover{filter:brightness(.97)}.sn-pill:focus-visible{outline:2px solid #10a37f;outline-offset:2px}
 .sn-none{background:#ffe4e0;color:#7a2a20}.sn-wait{background:var(--fill);color:var(--mute)}
 @media(prefers-color-scheme:dark){.sn-pill{background:#1f2c34;color:#ffd279;box-shadow:none}.sn-none{background:#3a1f1c;color:#ffb4a8}.sn-wait{background:var(--fill);color:var(--mute)}}
+.sn-sheet,.sn-sheet *{scrollbar-width:none;-ms-overflow-style:none}.sn-sheet::-webkit-scrollbar{display:none}
 .sn-scrim{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;animation:snf .18s ease-out}
 .sn-sheet{position:relative;width:100%;max-width:440px;max-height:92vh;overflow-y:auto;background:var(--card);color:var(--ink);border-radius:22px 22px 0 0;padding:10px 22px calc(22px + env(safe-area-inset-bottom));animation:snu .26s cubic-bezier(.2,.8,.2,1)}
 @media(min-width:640px){.sn-scrim{align-items:center}.sn-sheet{border-radius:22px;padding-top:28px;box-shadow:0 24px 80px rgba(0,0,0,.35)}.sn-grab{display:none}}

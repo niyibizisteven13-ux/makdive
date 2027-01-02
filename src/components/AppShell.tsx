@@ -33,7 +33,8 @@ export const SHELL_CSS = `
 .dz{--bg:#f5f5f7;--card:#fff;--ink:#1d1d1f;--mute:#6e6e73;--line:#e5e5ea;--fill:#ececf0;--green:#10a37f;--amber:#c77700;--red:#d93025;--ring:#e5e5ea;
 position:fixed;inset:0;z-index:40;overflow-y:auto;overflow-x:hidden;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 @media(prefers-color-scheme:dark){.dz{--bg:#000;--card:#111113;--ink:#f5f5f7;--mute:#98989d;--line:#232326;--fill:#1c1c1e;--ring:#2c2c2e}}
-.dz *{box-sizing:border-box}.dz a{color:inherit;text-decoration:none}
+.dz *{box-sizing:border-box}
+.dz,.dz *{scrollbar-width:none;-ms-overflow-style:none}.dz::-webkit-scrollbar,.dz *::-webkit-scrollbar{display:none}.dz a{color:inherit;text-decoration:none}
 .dz a.dz-btn{color:var(--bg)}.dz a.dz-btn.ghost{color:var(--ink)}
 .dz-side{display:none}
 .dz-main{max-width:1040px;margin:0 auto;padding:24px 20px calc(96px + env(safe-area-inset-bottom))}
